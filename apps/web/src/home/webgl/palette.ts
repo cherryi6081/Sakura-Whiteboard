@@ -95,7 +95,10 @@ export const PERIOD_SUN: Record<Period, SunState> = {
   // 色温只做小幅偏移：山体底色是蓝的，光色一旦饱和就会把山染成褐 / 紫，
   // 所以主光都贴近白，只留一丝冷暖；整体氛围交给 CSS 的 data-period 叠色。
   dawn: {
-    color: new THREE.Color("#ffe3d6"),
+    // 主光原 #ffe3d6（G −11% / B −16%）太暖，近白的雪面被乘成 #EBDFE0 的米粉。
+    // 改成纯白：雪面只保留材质与天空光的本色，任何暖调都不再经过主光。
+    // 黎明的暖色交给天空渐变与 CSS 叠色表达，主光只负责照亮。
+    color: new THREE.Color("#ffffff"),
     intensity: 2.25,
     sky: new THREE.Color("#dfe4f6"),
     ground: new THREE.Color("#a49aa8"),
