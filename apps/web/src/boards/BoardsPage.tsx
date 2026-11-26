@@ -8,6 +8,7 @@ import { fetchClaimPreview, fetchMe, logout, type AuthUser, type ClaimPreview } 
 import { AccountSettingsDialog, oauthBindErrorMessage } from "../auth/AccountSettingsDialog";
 import { ClaimDialog } from "../auth/ClaimDialog";
 import { migrateGuestLocalData } from "../auth/claimLocalData";
+import { clearClaimIntentFromBoard, hasClaimIntentFromBoard } from "../auth/claimIntent";
 import { SaveToAccountBanner } from "../auth/GuestBadge";
 import {
   batchPinBoards,
@@ -66,13 +67,13 @@ import { SpaceSettings } from "./SpaceSettings";
 /**
  * 我的白板列表（视觉方案 §4.2）。
  *
- * - 登录用户：`GET /api/boards`（置顶优先，其次最近编辑倒序），按页拉全，不限数量；游客 401 → 展示本机"最近打开"。
+ * - 登录用户：`GET /api/boards`（置顶优先，其次最近编辑倒序），按页拉全，不限数量；游客 401 → 只展示公共临时板 `pub_temp_001`。
  * - 背景 A：天空渐变前四档在 420px 内淡回 `--bg`，右上角一枝樱花；<700px 隐藏枝条。
  * - 卡片缩略图来自进板首帧快照（IndexedDB `wb-cache/thumbs`），没有快照时回退线稿图标。
  * - 骨架与真实卡片同盒模型（16:10 缩略图 / 22px 标题行 / 24px 元信息行）；
  *   加载超过 200ms 才显示骨架，数据到达时两者交叉淡出淡入，首屏不闪白、不位移。
  * - 登录账号不限量：`fetchAllBoards` 按页拉全，超过一屏时网格自然续行、页面可滚动；
- *   `BOARDS_CAPACITY` 只用于游客视图的「N / 12」计数。
+ *   `BOARDS_CAPACITY` 只作为网格每屏格数（首屏 11 张 + 1 个占位格），不再是容量上限，游客视图也没有「N / 12」计数。
  */
 
 type ViewState =
@@ -309,7 +310,7 @@ export function BoardsPage() {
         setView({ kind: "unknown" });
         return;
       }
-      // 401：确实未登录，列表完全来自本机临时板，不保留任何服务端列表/空间/计数状态
+      // 401：确实未登录，列表只剩公共临时板，不保留任何服务端列表/空间/计数状态
       setActiveOwner(GUEST_OWNER);
       setOwner(GUEST_OWNER);
       setSpaces([]);
@@ -364,11 +365,14 @@ export function BoardsPage() {
     appliedQueryRef.current = "";
     setSearchEpoch((epoch) => epoch + 1);
 
-    if (!readFlag(CLAIM_DISMISSED_KEY)) {
+    // 只有「从白板页发起登录」才展示认领横幅；首页 / 列表页登录不留这个标记。
+    if (!readFlag(CLAIM_DISMISSED_KEY) && hasClaimIntentFromBoard()) {
       const p = await fetchClaimPreview();
       if (p.ok && p.data.count > 0 && p.data.guestActive !== false) {
         setPreview(p.data);
         setClaimBarVisible(true);
+      } else if (p.ok) {
+        clearClaimIntentFromBoard();
       }
     }
   }, []);
@@ -598,9 +602,10 @@ export function BoardsPage() {
   const dismissClaimBar = () => {
     setClaimBarVisible(false);
     writeFlag(CLAIM_DISMISSED_KEY);
+    clearClaimIntentFromBoard();
   };
 
-  /** 重新拉一次转入预览：腾出名额 / 删除白板后，横幅上的用量与块数保持真实 */
+  /** 重新拉一次转入预览：转入或删除历史板后，横幅上的块数保持真实 */
   const refreshClaimPreview = async () => {
     if (!preview) return;
     const p = await fetchClaimPreview();
@@ -608,13 +613,14 @@ export function BoardsPage() {
     if (p.data.count === 0 || p.data.guestActive === false) {
       setPreview(null);
       setClaimBarVisible(false);
+      clearClaimIntentFromBoard();
       return;
     }
     setPreview(p.data);
     setClaimBarVisible(true);
   };
 
-  /** 打开转入弹窗：先用服务端最新用量覆盖本地 preview，避免拿着旧容量做判断 */
+  /** 打开转入弹窗：先用服务端最新块数覆盖本地 preview，避免拿着旧数量做展示 */
   const openClaim = async () => {
     const p = await fetchClaimPreview();
     if (!p.ok) {
@@ -625,6 +631,7 @@ export function BoardsPage() {
       setPreview(null);
       setClaimBarVisible(false);
       setDialogOpen(false);
+      clearClaimIntentFromBoard();
       setToast(p.data.guestActive === false ? "游客身份已失效，无法再转入这些临时板。" : "没有待转入的临时板。");
       return;
     }
@@ -2142,7 +2149,7 @@ export function BoardsPage() {
         {claimBarVisible && preview && preview.count > 0 ? (
           <div className="wb-banner wb-banner--info wb-boards__banner" role="status" data-testid="claim-banner">
             <span>
-              {preview.count} 块临时板，要转入当前账号吗？不转入的话，登录状态下看不到它们。
+              {preview.count} 块历史临时板，要转入当前账号吗？不转入的话，它们不会出现在任何列表里。
             </span>
             <span className="wb-banner__spacer" />
             <button
@@ -2233,7 +2240,7 @@ export function BoardsPage() {
               title={isGuest ? "还没有打开过白板" : "还没有白板"}
               hint={
                 isGuest
-                  ? "这块浏览器还没记录任何临时板。新建一块立刻开始画，登录后还能把它带进账号。"
+                  ? "打开公共临时板就能立刻开始画；登录后可创建属于自己的白板。"
                   : currentSpace?.kind === "team"
                     ? "新建一块，空间里的成员都能看到。"
                     : "新建一块，立刻开始画。"
@@ -2569,6 +2576,7 @@ export function BoardsPage() {
             setDialogOpen(false);
             setClaimBarVisible(false);
             setPreview(null);
+            clearClaimIntentFromBoard();
             if (result.transferred === 0) return;
             // 本机缩略图与「最近打开」跟着板搬到账号下，再重拉列表与缩略图
             void migrateGuestLocalData(result.userId, result.boards.map((board) => board.id)).finally(() => {

@@ -3,13 +3,28 @@ import { AuthPage } from "./AuthPage";
 import { ClaimDialog } from "./ClaimDialog";
 import { migrateGuestLocalData } from "./claimLocalData";
 import { fetchClaimPreview, type ClaimPreview } from "./authApi";
+import { shouldOfferClaimAfterAuth } from "./claimGate";
+import {
+  clearClaimIntentFromBoard,
+  markClaimIntentPrompted,
+} from "./claimIntent";
 
 /**
  * 登录/注册完整流程（M5，开发文档 §8.6.3）：
- * 表单 → 成功后拉 `claim-preview` → `count > 0` 时弹「全部转入 / 暂不」
- * → 关闭/完成后跳回 `next`（仅站内路径）或首页。
+ * 表单 → 成功后**仅当来源是白板页**（`from=board`）才拉 `claim-preview`
+ * → `count > 0` 时弹「全部转入 / 暂不」→ 关闭/完成后跳回 `next`（仅站内路径）或首页。
+ *
+ * 首页 / 列表页点「登录 / 注册」不带 `from`，登录后直接回跳，不弹认领弹窗。
  */
-export function AuthFlow({ mode, next }: { mode: "login" | "register"; next: string | null }) {
+export function AuthFlow({
+  mode,
+  next,
+  from,
+}: {
+  mode: "login" | "register";
+  next: string | null;
+  from: "board" | null;
+}) {
   const [currentMode, setCurrentMode] = useState(mode);
   const [preview, setPreview] = useState<ClaimPreview | null>(null);
   const [done, setDone] = useState(false);
@@ -26,12 +41,25 @@ export function AuthFlow({ mode, next }: { mode: "login" | "register"; next: str
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [done, preview]);
 
+  // 非白板来源的登录（首页 / 列表页 / 直接打开 /login）主动清掉上一次的残留意图，
+  // 避免首页登录后 /boards 又冒出认领横幅。
+  useEffect(() => {
+    if (!shouldOfferClaimAfterAuth(from)) clearClaimIntentFromBoard();
+  }, [from]);
+
   const afterAuth = async () => {
+    if (!shouldOfferClaimAfterAuth(from)) {
+      gotoNext();
+      return;
+    }
     const res = await fetchClaimPreview();
     if (res.ok && res.data.count > 0 && res.data.guestActive !== false) {
+      // 标记已弹过：回跳到白板页时不再补弹；横幅仍可提示。
+      markClaimIntentPrompted();
       setPreview(res.data);
       return;
     }
+    clearClaimIntentFromBoard();
     gotoNext();
   };
 
@@ -47,6 +75,7 @@ export function AuthFlow({ mode, next }: { mode: "login" | "register"; next: str
           }}
           onClaimed={(result) => {
             setPreview(null);
+            clearClaimIntentFromBoard();
             if (result.transferred > 0) {
               // 先把本机缩略图/最近打开搬到账号下，再跳转，避免列表首帧没有图
               void migrateGuestLocalData(result.userId, result.boards.map((board) => board.id)).finally(() => {

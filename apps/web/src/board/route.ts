@@ -9,7 +9,7 @@ import { sanitizeReturnTo } from "../auth/returnTo";
 export type BoardRoute =
   | { kind: "board"; boardId: string }
   | { kind: "spike" }
-  | { kind: "auth"; mode: "login" | "register"; next: string | null }
+  | { kind: "auth"; mode: "login" | "register"; next: string | null; from: "board" | null }
   | { kind: "forgot-password" }
   | { kind: "reset-password"; token: string | null }
   | { kind: "verify-email"; token: string | null }
@@ -45,7 +45,9 @@ export function parseBoardRoute(pathname: string, search = ""): BoardRoute {
   if (authMatch) {
     const params = new URLSearchParams(search);
     const next = sanitizeReturnTo(params.get("returnTo")) ?? sanitizeReturnTo(params.get("next"));
-    return { kind: "auth", mode: authMatch[1] === "register" ? "register" : "login", next };
+    // 登录来源：目前只认白板页内点登录；其它值一律按缺失处理（不弹认领弹窗）。
+    const from = params.get("from") === "board" ? "board" : null;
+    return { kind: "auth", mode: authMatch[1] === "register" ? "register" : "login", next, from };
   }
   // 账号安全：找回密码 / 重置密码 / 邮箱验证（token 只从 query 取，不做本地存储）
   if (/^\/forgot-password\/?$/.test(pathname)) return { kind: "forgot-password" };

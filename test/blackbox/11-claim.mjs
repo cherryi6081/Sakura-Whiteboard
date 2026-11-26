@@ -175,7 +175,11 @@ async function publicBoardRow() {
 }
 
 async function registerViaUi(page, email, displayName = "认领测试") {
-  await page.goto(`${WEB}/login?next=%2Fboards`, { waitUntil: "networkidle2" });
+  // 板内登录才会弹认领弹窗 / 显示横幅：先落来源标记，再带 from=board 进登录页
+  await page.evaluate(() => {
+    localStorage.setItem("wb:claimIntentFromBoard", JSON.stringify({ at: Date.now(), prompted: false }));
+  });
+  await page.goto(`${WEB}/login?next=%2Fboards&from=board`, { waitUntil: "networkidle2" });
   await page.waitForSelector('[data-testid="auth-card"]', { timeout: 25_000 });
   await page.click(".wb-auth__switch");
   await page.waitForSelector('[data-testid="auth-display-name"]', { timeout: 8_000 });
@@ -257,10 +261,10 @@ async function main() {
       const withThumb = seeded[0];
       await registerViaUi(page, `claim.a.${Date.now()}@example.com`);
 
-      // 弹窗内容：3 块、说明「暂不」的后果
+      // 弹窗内容：3 块历史临时板、说明「暂不」的后果
       const dialogText = await page.$eval('[data-testid="claim-dialog"]', (node) => node.textContent ?? "");
       assert(dialogText.includes("3"), `弹窗应显示 3 块：${dialogText}`);
-      assert(dialogText.includes("退出登录"), "弹窗应说明暂不后退出登录才回来");
+      assert(dialogText.includes("想找回"), "弹窗应说明暂不后只能登录后重新转入");
       await page.click('[data-testid="claim-later"]');
       await page.waitForSelector('[data-testid="boards-empty"]', { timeout: 25_000 });
       eq(await boardIds(page), [], "暂不后登录态看不到游客板");

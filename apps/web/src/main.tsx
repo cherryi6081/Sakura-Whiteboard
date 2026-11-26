@@ -34,7 +34,7 @@ createRoot(document.getElementById("root")!).render(
       {route.kind === "board" ? (
         <BoardPage boardId={route.boardId} />
       ) : route.kind === "auth" ? (
-        <AuthFlow mode={route.mode} next={route.next} />
+        <AuthFlow mode={route.mode} next={route.next} from={route.from} />
       ) : route.kind === "forgot-password" ? (
         <ForgotPasswordPage />
       ) : route.kind === "reset-password" ? (

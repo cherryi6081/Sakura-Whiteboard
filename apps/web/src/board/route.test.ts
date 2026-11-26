@@ -26,27 +26,59 @@ describe("parseBoardRoute", () => {
       kind: "auth",
       mode: "login",
       next: "/boards/trash",
+      from: null,
     });
     expect(parseBoardRoute("/register", "?next=%2Fboards%2Ftrash")).toEqual({
       kind: "auth",
       mode: "register",
       next: "/boards/trash",
+      from: null,
     });
     // returnTo 非法时回退到 next
     expect(parseBoardRoute("/login", "?returnTo=https%3A%2F%2Fevil.example&next=%2Fboards")).toEqual({
       kind: "auth",
       mode: "login",
       next: "/boards",
+      from: null,
     });
     expect(parseBoardRoute("/login", "?returnTo=%2F%2Fevil.example")).toEqual({
       kind: "auth",
       mode: "login",
       next: null,
+      from: null,
     });
     expect(parseBoardRoute("/login", "?returnTo=%2Flogin")).toEqual({
       kind: "auth",
       mode: "login",
       next: null,
+      from: null,
+    });
+  });
+
+  it("登录来源只认 from=board，其它值按缺失处理", () => {
+    expect(parseBoardRoute("/login", "?next=%2Fboard%2Fabc123456789&from=board")).toEqual({
+      kind: "auth",
+      mode: "login",
+      next: "/board/abc123456789",
+      from: "board",
+    });
+    expect(parseBoardRoute("/register", "?next=%2Fboards&from=home")).toEqual({
+      kind: "auth",
+      mode: "register",
+      next: "/boards",
+      from: null,
+    });
+    expect(parseBoardRoute("/login", "?from=BOARD")).toEqual({
+      kind: "auth",
+      mode: "login",
+      next: null,
+      from: null,
+    });
+    expect(parseBoardRoute("/login", "?from=board%20")).toEqual({
+      kind: "auth",
+      mode: "login",
+      next: null,
+      from: null,
     });
   });
 
