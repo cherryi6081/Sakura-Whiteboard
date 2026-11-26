@@ -197,7 +197,7 @@ export async function readBoardThumb(owner: string, boardId: string): Promise<St
   return record ?? null;
 }
 
-/** 「我的白板」一次取回当前身份的全部缩略图：最多 12 块板，读一次比逐块 get 更省事。 */
+/** 「我的白板」一次取回当前身份的全部缩略图（登录账号不限量，不按 12 块截断），读一次比逐块 get 更省事。 */
 export async function readAllBoardThumbs(owner: string): Promise<Map<string, StoredThumb>> {
   const db = await openCacheDb();
   const tx = db.transaction(CACHE_STORES.thumbs, 'readonly');

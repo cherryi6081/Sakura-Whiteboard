@@ -1,5 +1,5 @@
 /**
- * 本机"最近打开"记录（开发文档 §6.4：游客最近打开**只本地**，不进服务端）。
+ * 本机"最近打开"记录（开发文档 §6.4：本机记录不进服务端）。
  *
  * **按身份隔离**：游客一份（`wb:recentBoards:guest`），每个登录用户一份
  * （`wb:recentBoards:user:<userId>`）。退出登录后读游客那份，绝不会读到上一个账号的条目；
@@ -14,7 +14,7 @@ import { BOARDS_CAPACITY, sortBoards } from "./boardList";
 
 const LEGACY_KEY = "wb:recentBoards";
 const KEY_PREFIX = "wb:recentBoards";
-/** 与列表容量一致：游客本机也最多 12 条（服务端满额时同样会淘汰一块） */
+/** 历史上限 12 条（兼容升级前的游客记录）；新访客不再写本机「最近打开」 */
 const MAX = BOARDS_CAPACITY;
 
 /** 记录归属：游客，或某个登录用户 */

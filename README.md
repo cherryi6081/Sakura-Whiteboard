@@ -87,7 +87,7 @@
 
 - 图片：粘贴、拖入、工具栏选图三条入口；单张 ≤5MB、单板 ≤50MB，仅收 PNG/JPEG/WebP/GIF；服务端按魔数校验真实格式与尺寸，同板同哈希秒传。
 - 存储驱动：本地磁盘或 S3 兼容对象存储（图片、缩略图、头像统一走同一驱动）；读取走短时签名 URL。
-- 定时任务（Asia/Shanghai）：回收站清理 03:00、游客板清理 03:10、资产 GC 03:20；多副本用 PostgreSQL advisory lock + 任务账本按自然日去重。
+- 定时任务（Asia/Shanghai）：回收站清理 03:00、历史游客板清理 03:10（公共临时板不在清理范围）、资产 GC 03:20；多副本用 PostgreSQL advisory lock + 任务账本按自然日去重。
 - 资产对账：`storage:audit` 只出报告，区分「库有引用但对象缺失」与「对象存在但无引用」。
 
 ## 技术栈与架构
@@ -194,7 +194,7 @@ docs/
 - 实时同步走 WebSocket（Socket.IO），没有 SSE 接口。
 - OAuth 只支持 GitHub 与 Google，其它 provider 未实现。
 - 未配置 SMTP 时，找回密码 / 邮箱验证的链接写进服务端日志，适合本地开发，上线需配置真实 SMTP。
-- 游客板不可恢复：登录用户删除进 30 天回收站，游客板删除是物理删除；公共临时板只能用 `POST /api/public-board/reset` 清空。
+- 历史游客板不可恢复：登录用户删除进 30 天回收站，历史游客板删除是物理删除；公共临时板只能用 `POST /api/public-board/reset` 清空。
 - 生命周期任务运行在 API 进程内，多副本靠 PostgreSQL advisory lock 去重，没有独立任务队列。
 - 图片限额（单张 5MB / 单板 50MB）是 `packages/shared` 中的常量，暂不可配置。
 - 移动端窄屏下 Excalidraw 工具岛约有 20px 裁切，未修复。

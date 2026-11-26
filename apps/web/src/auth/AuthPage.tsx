@@ -148,7 +148,7 @@ export function AuthPage({
           <p className="wb-auth__caption">
             {mode === "login"
               ? "登录后白板会保存到账号，可跨设备继续编辑。"
-              : "注册后可以跨设备保存白板，并顺手把本机临时板转入账号。"}
+              : "注册后可以跨设备保存白板，并支持把历史游客板转入账号。"}
           </p>
 
           <div className="wb-auth__form">

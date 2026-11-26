@@ -4,15 +4,16 @@ import { IconAlert } from "../ui/icons";
 import { DialogClose } from "../ui/DialogClose";
 
 /**
- * 临时板转入账号（全转，不做容量判定）。
+ * 历史临时板转入账号（全转，不做容量判定）。
  *
+ * - 只处理升级前留下的历史游客板；公共临时板 `pub_temp_001` 没有归属者，不参与转入；
  * - 没有逐块勾选：要么「全部转入」，要么「暂不」；
  * - 登录账号不限白板数量，转入不会因为「空间满」被拒，也不会淘汰/替换已有白板；
- * - 「暂不」不删 `wb_gid`，但这些板在登录状态下不可见，只有退出登录回到游客视图才会再出现。
+ * - 「暂不」后这些历史板不会出现在游客视图（游客视图只展示公共临时板），想找回只能再次登录后转入。
  */
 
 const ERROR_TEXT: Record<string, string> = {
-  GUEST_COOKIE_INVALID: "游客身份已失效，无法确认哪些临时板属于这台浏览器。请退出后以游客身份打开一次，再重新登录转入。",
+  GUEST_COOKIE_INVALID: "游客身份已失效，无法确认哪些历史临时板属于这台浏览器。请退出后以游客身份打开一次，再重新登录转入。",
   UNAUTHENTICATED: "登录状态已失效，请重新登录后再转入。",
 };
 
@@ -56,16 +57,16 @@ export function ClaimDialog({
         <div className="wb-dialog__head">
           <div style={{ flex: 1 }}>
             <h2 className="wb-title" id="claim-title">
-              这 <span className="wb-nums">{preview.count}</span> 块临时板，要转入当前账号吗？
+              这 <span className="wb-nums">{preview.count}</span> 块历史临时板，要转入当前账号吗？
             </h2>
             <p className="wb-caption" style={{ marginTop: "var(--space-2)" }}>
-              临时板目前只存在这台浏览器，换设备或清缓存会丢失。全部转入后可在任何设备登录查看。
+              这些历史临时板目前只认这台浏览器的游客身份（签名 cookie），换设备或清 cookie 就找不回来。全部转入后可在任何设备登录查看。
             </p>
           </div>
         </div>
 
         <p className="wb-caption" data-testid="claim-later-hint">
-          选择「暂不」后，登录状态下看不到这些临时板，退出登录才会回来。
+          选择「暂不」后，它们不会出现在任何列表里；想找回只能登录后在这里转入。
         </p>
 
         <p className="wb-caption" data-testid="claim-policy">

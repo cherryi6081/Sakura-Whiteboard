@@ -5,11 +5,11 @@ import { boardIds, launchBrowser, newPage, openBoards } from "../lib/browser.mjs
 import { closePool } from "../lib/db.mjs";
 
 /**
- * 退出登录后的「我的白板」口径（v1.7）：
- * - 列表来源从服务端切回本机临时板，账号维度的列表/容量/空间/缩略图一帧都不留；
- * - 本机没有临时板 → 空态 + 新建 / 登录两个入口；
- * - 本机 `recentBoards` 与 IndexedDB `thumbs` 按身份隔离（游客 / user:<id>）；
- * - `/api/auth/me` 401、顶栏用户名位回到「登录」、容量计数 0 / 12；
+ * 退出登录后的「我的白板」口径（v1.7，已按公共临时板更新）：
+ * - 列表来源从服务端切回游客视图：只剩公共临时板 `pub_temp_001`，账号维度的列表/空间/缩略图一帧都不留；
+ * - 游客视图不再读本机「最近打开」，也没有「N / 12」计数（显示「任何人可编辑」）；
+ * - 本机 `recentBoards` 与 IndexedDB `thumbs` 仍按身份隔离（游客 / user:<id>）；
+ * - `/api/auth/me` 401、顶栏用户名位回到「登录」；
  * - `/boards/trash` 这类受限页被既有守卫弹回登录页。
  */
 
