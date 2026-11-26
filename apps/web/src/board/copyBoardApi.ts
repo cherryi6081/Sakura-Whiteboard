@@ -15,10 +15,9 @@ export function copyBoardToSpace(
   boardId: string,
   input: { shareToken?: string | null; title?: string; spaceId?: string } = {},
 ): Promise<ApiResult<CopyBoardResult>> {
-  const { shareToken, title, spaceId } = input;
+  const { title, spaceId } = input;
   return request<CopyBoardResult>(`/api/boards/${encodeURIComponent(boardId)}/copy`, {
     method: "POST",
-    headers: shareToken ? { "x-share-token": shareToken } : undefined,
     body: JSON.stringify({ title: title?.trim() || undefined, spaceId }),
   });
 }

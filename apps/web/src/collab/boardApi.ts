@@ -41,7 +41,8 @@ async function requestJson<T>(
     const res = await fetch(url, {
       credentials: 'same-origin',
       signal,
-      headers: { accept: 'application/json', ...(shareToken ? { 'x-share-token': shareToken } : {}) },
+      // M5-3：分享授权只认 HttpOnly 的 `wb_share` cookie，不再发送 token 头。
+      headers: { accept: 'application/json' },
     });
     const body = (await res.json().catch(() => null)) as
       | (T & { error?: { code?: string } })

@@ -7,6 +7,7 @@ import { pool } from '../../infra/db.js';
 import { AppError } from '../middlewares/error.js';
 import { boardIdSchema, needsResync, opsQuerySchema, paginatePage } from '../../domain/opPage.js';
 import { identityOf } from '../../auth/identity.js';
+import { shareSessionOf } from '../../auth/shareSession.js';
 import { issueGuestCookie } from '../../auth/guestCookie.js';
 import { resolveBoardAccess } from '../../domain/access.js';
 import { TRASH_RETENTION_DAYS } from '../../domain/retention.js';
@@ -174,7 +175,7 @@ boardsRouter.post(
   '/boards/:id/opened',
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
 
     await pool.query(
@@ -405,7 +406,7 @@ boardsRouter.post(
 
 /** `POST /api/boards/batch/trash` —— 批量删除。
  *  登录成员移入回收站（所有者任意；编辑者仅自己创建的）；
- *  游客的临时板没有回收站，按 cookie 归属物理删除。 */
+ *  历史游客板没有回收站，按 cookie 归属物理删除（公共临时板没有归属者，删不掉）。 */
 boardsRouter.post(
   '/boards/batch/trash',
   handle(async (req, res) => {
@@ -625,16 +626,8 @@ type OpRow = {
 };
 
 /**
- * 分享 token 的来源（M5-2）：`x-share-token` 头（正式），`?share=` 仅为老客户端兼容保留。
- * 分享**链接**已改为 fragment（`/board/:id#share=`），不会进服务端日志；
- * 这里的 query 读取会在下个版本移除，新客户端一律走头。
- * 它不是身份，只用于"匿名凭链接进入"；权限仍由 `resolveBoardAccess` 统一判定。
+ * 分享授权已收敛到 `wb_share` 会话 cookie（M5-3）；本文件不再读取 token。
  */
-function shareTokenOf(req: Request): string | null {
-  const fromQuery = typeof req.query.share === 'string' ? req.query.share : null;
-  const fromHeader = typeof req.headers['x-share-token'] === 'string' ? req.headers['x-share-token'] : null;
-  return fromQuery ?? fromHeader;
-}
 
 /** `GET /api/boards/:id/ops?since=<seq>&limit=` —— 按 seq 升序补拉。 */
 boardsRouter.get(
@@ -642,7 +635,7 @@ boardsRouter.get(
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
     const { since, limit } = opsQuerySchema.parse(req.query);
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     const board = access.board;
 
@@ -709,7 +702,7 @@ boardsRouter.get(
   '/boards/:id/watermark',
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     const { rows } = await pool.query<{ seq: string }>(
       'select coalesce(max(seq), 0) as seq from board_snapshots where board_id = $1',
@@ -728,7 +721,7 @@ boardsRouter.get(
   '/boards/:id/snapshot',
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     const board = access.board;
 

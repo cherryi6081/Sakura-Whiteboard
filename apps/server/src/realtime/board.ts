@@ -3,13 +3,14 @@ import { Server } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
-import { LIMITS, opSubmitSchema } from '@whiteboard/shared';
+import { LIMITS, opSubmitSchema, type ShareCapability } from '@whiteboard/shared';
 import { config } from '../config.js';
 import { logger } from '../infra/logger.js';
 import { pool } from '../infra/db.js';
 import { createWriteBatcher } from './opBatcher.js';
 import { resolveBoardAccess, type AccessRole } from '../domain/access.js';
 import { resolveIdentityFromCookieHeader, type Identity } from '../auth/identity.js';
+import { readShareSessionFromCookieHeader } from '../auth/shareSession.js';
 import {
   aggregatePresence,
   createPresenceRegistry,
@@ -21,7 +22,7 @@ import { createPresenceFanout } from './presenceFanout.js';
 import { createPresenceStore, PRESENCE_HEARTBEAT_MS } from './presenceStore.js';
 import { createCursorFanout } from './cursorFanout.js';
 import { cursorColorOf } from './cursorPalette.js';
-import { bindBoardNamespace } from './boardBroadcast.js';
+import { bindBoardNamespace, kickLocalShareSockets, type ShareKickReason } from './boardBroadcast.js';
 import {
   MEMBER_ROLE_EVENT,
   bindMemberNotifier,
@@ -44,10 +45,9 @@ const joinSchema = z.object({
    */
   tabId: z.string().min(8).max(64).regex(/^[A-Za-z0-9_-]+$/).optional(),
   /**
-   * M5-2：分享链接的明文 token。仅用于"匿名凭链接进入"，服务端按
-   * `share_links(token_hash)` 判定只读/可编辑、过期与吊销；它永远不能提权 owner。
+   * M5-3：分享 token **不再**从这里传。匿名访客先用 `POST /api/share-sessions`
+   * 换取 `wb_share` cookie，WS 握手时浏览器自动带上，服务端只认 cookie。
    */
-  shareToken: z.string().min(8).max(128).optional(),
 });
 
 type JoinPayload = z.infer<typeof joinSchema>;
@@ -68,6 +68,10 @@ type SocketState = {
   clientId: string;
   tabId: string | null;
   role: AccessRole;
+  /** 分享链接能力位；登录成员为全量能力 */
+  capabilities: ShareCapability[];
+  /** 仅当授权来自分享会话时非空：吊销/改权限时按它精确踢线 */
+  shareLinkId: string | null;
   identity: string;
   /** 展示用昵称（登录用户取 `users.display_name`，游客「游客」），随光标一起广播 */
   displayName: string;
@@ -159,6 +163,16 @@ export function attachRealtime(httpServer: HttpServer) {
   ns.on('presence:invalidate', (boardId: unknown) => {
     if (typeof boardId === 'string') presenceFanout.touch(boardId);
   });
+  /**
+   * 跨实例的分享链接踢线：吊销 / 改权限后，其它实例也按 `socket.data.shareLinkId`
+   * 断开对应连接。连接断开后客户端会自动重连，重连 join 会重新读 cookie 与链接记录。
+   */
+  ns.on('share:kick', (payload: unknown) => {
+    if (!payload || typeof payload !== 'object') return;
+    const { boardId, linkId, reason } = payload as { boardId?: unknown; linkId?: unknown; reason?: unknown };
+    if (typeof boardId !== 'string' || typeof linkId !== 'string') return;
+    void kickLocalShareSockets(ns, boardId, linkId, (reason as ShareKickReason) ?? 'changed').catch(() => undefined);
+  });
   /** 写路径攒批：同一块板的 op 合并进一个事务，减少事务数与板级锁竞争 */
   const writeBatcher = createWriteBatcher();
   /** 光标合帧：同一房间的光标合并成一条消息，帧间隔按活跃连接数在 14/24/33ms 间自适应（带迟滞） */
@@ -243,14 +257,15 @@ export function attachRealtime(httpServer: HttpServer) {
         return;
       }
 
-      const { boardId, clientId, viewOnly = false, tabId: claimedTabId, shareToken }: JoinPayload = parsed.data;
+      const { boardId, clientId, viewOnly = false, tabId: claimedTabId }: JoinPayload = parsed.data;
       // z.optional() 解构默认值会与 `string | undefined` 冲突，这里统一收敛成 `string | null`
       const tabId = claimedTabId ?? null;
 
       try {
         // 身份只来自握手 cookie；客户端 payload 里即使塞了 guestId 也会被 schema 忽略/拒绝
         const identity: Identity = await resolveIdentityFromCookieHeader(socket.handshake.headers.cookie);
-        const access = await resolveBoardAccess(boardId, identity, shareToken);
+        const shareSession = await readShareSessionFromCookieHeader(socket.handshake.headers.cookie);
+        const access = await resolveBoardAccess(boardId, identity, shareSession);
         if (!access.ok) {
           const code = access.reason === 'not_found' ? 'NOT_FOUND' : 'FORBIDDEN';
           socket.emit('join:error', { code });
@@ -291,6 +306,8 @@ export function attachRealtime(httpServer: HttpServer) {
           clientId,
           tabId,
           role,
+          capabilities: access.capabilities,
+          shareLinkId: access.shareLinkId,
           identity: presenceIdentity,
           displayName,
           userId,
@@ -336,6 +353,7 @@ export function attachRealtime(httpServer: HttpServer) {
             displayName,
             avatarUrl,
             viewOnly: role === 'viewer',
+            capabilities: access.capabilities,
             tabId,
           },
           seq: access.board.last_seq,

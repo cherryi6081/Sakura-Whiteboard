@@ -682,7 +682,6 @@ export function createBoardCollab(options: {
         clientId,
         viewOnly: options.viewOnly,
         tabId: state.tabId,
-        shareToken: options.shareToken ?? null,
         handlers: {
           onStatus: (status) => {
             state.status = status;
@@ -693,6 +692,16 @@ export function createBoardCollab(options: {
             emit();
           },
           onJoined: handleJoined,
+          onShareEnded: ({ reason }) => {
+            // 链接被吊销 / 权限收紧：服务端已断开连接，这里记下原因并整页重载，
+            // 让 BoardPage 重新走 share-session 校验并展示对应提示。
+            try {
+              sessionStorage.setItem("wb:shareEnded", reason);
+            } catch {
+              /* 隐私模式下不可写时直接重载 */
+            }
+            window.location.reload();
+          },
           onJoinError: (code) => {
             console.warn(`[collab] join 失败：${code}`);
             emit();

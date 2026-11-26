@@ -135,6 +135,8 @@ export type BoardSocketHandlers = {
   onCursorFrame: (payload: CursorFramePayload) => void;
   onMemberRole: (payload: MemberRolePayload) => void;
   onMemberRemoved: (payload: MemberRemovedPayload) => void;
+  /** M5-3：分享链接被吊销 / 权限变更，服务端会先发这个事件再断开连接 */
+  onShareEnded?: (payload: { reason: "revoked" | "changed" }) => void;
 };
 
 export type BoardSocket = {
@@ -152,24 +154,23 @@ export function createBoardSocket(options: {
   clientId: string;
   viewOnly: boolean;
   tabId: string;
-  /** M5-2：分享 token（匿名凭链接进入时带上）；服务端据此判定只读/可编辑 */
+  /** @deprecated M5-3 起分享授权只认 `wb_share` cookie，token 不再进 join payload。 */
   shareToken?: string | null;
   handlers: BoardSocketHandlers;
 }): BoardSocket {
-  const { boardId, clientId, viewOnly, tabId, shareToken, handlers } = options;
-  const tokenField = shareToken ? { shareToken } : {};
+  const { boardId, clientId, viewOnly, tabId, handlers } = options;
 
-  // 同源连接；namespace 固定 `/board`
+  // 同源连接；namespace 固定 `/board`。HttpOnly 分享会话 cookie 由浏览器自动带上。
   const socket = io("/board", {
     transports: ["websocket"],
     reconnection: true,
     reconnectionDelay: 600,
     reconnectionDelayMax: 4000,
     timeout: 8000,
-    auth: { boardId, clientId, viewOnly, tabId, ...tokenField },
+    auth: { boardId, clientId, viewOnly, tabId },
   });
 
-  const joinPayload = { boardId, clientId, viewOnly, tabId, ...tokenField };
+  const joinPayload = { boardId, clientId, viewOnly, tabId };
   const join = () => {
     socket.emit("join", joinPayload, (res: { ok?: boolean; code?: string } | undefined) => {
       if (!res?.ok) handlers.onJoinError(res?.code ?? "INTERNAL");
@@ -193,6 +194,9 @@ export function createBoardSocket(options: {
   socket.on("presence:cursor:frame", handlers.onCursorFrame);
   socket.on("member:role", handlers.onMemberRole);
   socket.on("member:removed", handlers.onMemberRemoved);
+  socket.on("share:ended", (payload: { reason?: "revoked" | "changed" }) => {
+    handlers.onShareEnded?.({ reason: payload?.reason ?? "revoked" });
+  });
 
   return {
     socket,

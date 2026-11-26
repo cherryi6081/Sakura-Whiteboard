@@ -25,20 +25,38 @@ const EXPIRY_OPTIONS = [
 
 type ShareExpiry = (typeof EXPIRY_OPTIONS)[number]["value"];
 
+type ShareCapability = "view" | "edit" | "copy" | "export" | "download";
+
+type ShareAudit = {
+  denied24h: number;
+  distinctIps24h: number;
+  assetFetches24h: number;
+  lastEventAt: string | null;
+};
+
 type ShareLink = {
   id: string;
   permission: "read" | "edit";
+  capabilities: ShareCapability[];
+  hasPassword: boolean;
   expiresAt: string | null;
   revokedAt: string | null;
   useCount: number;
   createdAt: string;
   createdByType: string;
   active: boolean;
+  lastUsedAt: string | null;
+  lastUsedIp: string | null;
+  lastUsedUserAgent: string | null;
+  audit: ShareAudit | null;
+  anomaly: boolean;
 };
 
 type CreateResult = {
   id: string;
   permission: "read" | "edit";
+  capabilities: ShareCapability[];
+  hasPassword: boolean;
   token: string;
   url: string;
   expiresAt: string | null;
@@ -62,6 +80,11 @@ export function ShareDrawer({
 }) {
   const [permission, setPermission] = useState<"read" | "edit">("read");
   const [expiry, setExpiry] = useState<ShareExpiry>("7");
+  /** 只读链接的能力位：默认全部关闭（view 恒有），避免“看一眼”变成“整板搬走”。 */
+  const [allowCopy, setAllowCopy] = useState(false);
+  const [allowExport, setAllowExport] = useState(false);
+  const [allowDownload, setAllowDownload] = useState(false);
+  const [password, setPassword] = useState("");
   const [links, setLinks] = useState<ShareLink[] | null>(null);
   const [created, setCreated] = useState<CreateResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -114,17 +137,38 @@ export function ShareDrawer({
     setBusy(true);
     setError(null);
     const expiresInDays = expiry === "forever" ? null : Number(expiry);
+    const capabilities =
+      permission === "read"
+        ? [
+            "view",
+            ...(allowCopy ? ["copy"] : []),
+            ...(allowExport ? ["export"] : []),
+            ...(allowDownload ? ["download"] : []),
+          ]
+        : undefined;
     const res = await request<CreateResult>(`/api/boards/${boardId}/share-links`, {
       method: "POST",
-      body: JSON.stringify({ permission, expiresInDays }),
+      body: JSON.stringify({
+        permission,
+        expiresInDays,
+        ...(capabilities ? { capabilities } : {}),
+        ...(password ? { password } : {}),
+      }),
     });
     setBusy(false);
     if (!res.ok) {
-      setError(res.status === 429 ? "创建太频繁，稍后再试。" : `没创建成功（${res.code}）。`);
+      setError(
+        res.status === 429
+          ? "创建太频繁，稍后再试。"
+          : res.code === "INVALID_INPUT"
+            ? "分享密码至少 4 位。"
+            : `没创建成功（${res.code}）。`,
+      );
       return;
     }
     setCreated(res.data);
     setCopied(false);
+    setPassword("");
     void load();
   };
 
@@ -224,6 +268,39 @@ export function ShareDrawer({
               </div>
             </div>
 
+            {permission === "read" ? (
+              <div className="wb-field">
+                <span className="wb-field__label">只读链接的额外能力</span>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                  <input type="checkbox" checked={allowCopy} onChange={(e) => setAllowCopy(e.target.checked)} />
+                  允许复制为副本
+                </label>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                  <input type="checkbox" checked={allowExport} onChange={(e) => setAllowExport(e.target.checked)} />
+                  允许导出 PDF
+                </label>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                  <input type="checkbox" checked={allowDownload} onChange={(e) => setAllowDownload(e.target.checked)} />
+                  允许下载原图
+                </label>
+                <span className="wb-caption">默认全部关闭：只能看画布，图片走短时预览地址。</span>
+              </div>
+            ) : null}
+
+            <div className="wb-field">
+              <span className="wb-field__label">访问密码（可选）</span>
+              <input
+                className="wb-input"
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                placeholder="至少 4 位；留空则不需要密码"
+                data-testid="share-password-create"
+                style={{ height: 32, padding: "0 10px", borderRadius: 8, border: "1px solid var(--border-default)" }}
+              />
+            </div>
+
             <div className="wb-field">
               <span className="wb-field__label" id="wb-share-expiry-label">
                 有效期
@@ -273,6 +350,10 @@ export function ShareDrawer({
         {created ? (
           <div className="wb-field">
             <span className="wb-field__label">新链接（只显示这一次）</span>
+            <span className="wb-caption" style={{ display: "block", marginBottom: "var(--space-1)" }}>
+              能力：{created.capabilities.join(" / ")}
+              {created.hasPassword ? " · 需要访问密码" : ""}
+            </span>
             <div className="wb-linkbox">
               <span className="wb-linkbox__value" data-testid="share-link-value">
                 {window.location.origin + created.url}
@@ -384,6 +465,18 @@ export function ShareDrawer({
                       <span className="wb-share-row__time wb-nums">
                         {link.revokedAt ? "已吊销" : link.expiresAt ? `${formatDay(link.expiresAt)} 到期` : "永久有效"} · 使用 {link.useCount} 次
                       </span>
+                      <span className="wb-caption" style={{ display: "block" }}>
+                        {link.capabilities.filter((cap) => cap !== "view").join(" / ") || "仅查看"}
+                        {link.hasPassword ? " · 需密码" : ""}
+                        {link.anomaly ? " · 异常来源" : ""}
+                      </span>
+                      {link.lastUsedIp ? (
+                        <span className="wb-caption wb-mono" style={{ display: "block", opacity: 0.7 }}>
+                          最近访问 {link.lastUsedIp}
+                          {link.audit && link.audit.denied24h > 0 ? ` · 24h 拒绝 ${link.audit.denied24h} 次` : ""}
+                          {link.audit ? ` · 24h 图片 ${link.audit.assetFetches24h} 次` : ""}
+                        </span>
+                      ) : null}
                     </div>
                     {link.revokedAt ? null : confirming === link.id ? (
                       <button

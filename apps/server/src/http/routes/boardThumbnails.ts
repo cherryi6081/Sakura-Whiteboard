@@ -7,7 +7,7 @@ import { identityOf } from '../../auth/identity.js';
 import { boardIdSchema } from '../../domain/opPage.js';
 import { resolveBoardAccess } from '../../domain/access.js';
 import { detectImage } from '../../domain/imageFile.js';
-import { shareTokenOf } from './assets.js';
+import { shareSessionOf } from '../../auth/shareSession.js';
 
 /**
  * 白板缩略图（服务端远端副本）。
@@ -48,7 +48,7 @@ boardThumbnailsRouter.put(
       throw new AppError(401, 'UNAUTHENTICATED', '缩略图上传需要登录');
     }
 
-    const access = await resolveBoardAccess(boardId, identity, shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identity, await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     if (access.role === 'viewer') {
       throw new AppError(403, 'FORBIDDEN', '只有对该白板有编辑权的用户可以上传缩略图');
@@ -100,7 +100,7 @@ boardThumbnailsRouter.delete(
     if (!identity.userId) {
       throw new AppError(401, 'UNAUTHENTICATED', '缩略图操作需要登录');
     }
-    const access = await resolveBoardAccess(boardId, identity, shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identity, await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     if (access.role === 'viewer') {
       throw new AppError(403, 'FORBIDDEN', '只有对该白板有编辑权的用户可以删除缩略图');
@@ -120,7 +120,7 @@ boardThumbnailsRouter.get(
   '/boards/:id/thumbnail',
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
 
     let bytes: Buffer | null;

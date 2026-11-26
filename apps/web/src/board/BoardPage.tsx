@@ -2,11 +2,19 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, NormalizedZoomValue } from "@excalidraw/excalidraw/types";
-import type { ElementOp } from "@whiteboard/shared";
+import { PUBLIC_BOARD_ID, type ElementOp } from "@whiteboard/shared";
 import { BoardCanvas, type BoardCanvasHandle } from "../canvas/BoardCanvas";
 import { EditorToolRail } from "../canvas/EditorToolRail";
 import type { CollabSnapshot } from "../collab/BoardCollab";
 import { GuestBadge, SaveToAccountBanner } from "../auth/GuestBadge";
+import { ClaimDialog } from "../auth/ClaimDialog";
+import { migrateGuestLocalData } from "../auth/claimLocalData";
+import {
+  clearClaimIntentFromBoard,
+  hasUnpromptedClaimIntent,
+  markClaimIntentFromBoard,
+  markClaimIntentPrompted,
+} from "../auth/claimIntent";
 import {
   GUEST_OWNER,
   ownerTag,
@@ -17,7 +25,7 @@ import {
   type RecentOwner,
 } from "../boards/recentBoards";
 import { markBoardOpened, removeBoardThumbnail, uploadBoardThumbnail } from "../boards/boardsApi";
-import { request } from "../auth/authApi";
+import { fetchClaimPreview, request, type ClaimPreview } from "../auth/authApi";
 import { captureBoardThumb, peekBoardThumb, scheduleThumbCapture } from "../boards/boardThumb";
 import { readBoardThumb } from "../store/cacheDb";
 import {
@@ -35,6 +43,7 @@ import {
 import { UserMark } from "../ui/UserMark";
 import { PresencePanel } from "./PresencePanel";
 import { ShareDrawer } from "./ShareDrawer";
+import { exchangeShareSession, fetchShareSession, type ShareCapability } from "./shareSessionApi";
 import { CopyBoardDialog } from "./CopyBoardDialog";
 import { CloudLoadDialog } from "./CloudLoadDialog";
 import {
@@ -480,11 +489,89 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const timingRef = useRef<BoardTiming>({ startedAt: performance.now() });
 
   // 最小只读入口：`?view=1`（也接受 `?readonly=1`），join 时向服务端声明 viewOnly。
-  // 真正的分享权限由服务端按 token 判定（M5-2）；token 通过 REST 的 `x-share-token`
-  // 头与 WS join payload 传递，**不再放 URL query**（见 readShareToken）。
+  // M5-3：链接 token 只用来换一次 `wb_share` 会话 cookie；之后 REST / WS 都只认 cookie，
+  // token 不再出现在请求头、join payload 或地址栏（换取成功后立即清掉 hash）。
   const queryViewOnly = readOnlyQuery();
-  const shareInfo = readShareToken();
-  const shareToken = shareInfo.token;
+  const shareSource = readShareToken();
+  const shareEndedRef = useRef(takeShareEndedReason());
+  const [shareGate, setShareGate] = useState<"checking" | "ready" | "password" | "error">(
+    shareEndedRef.current ? "error" : "checking",
+  );
+  const [shareCaps, setShareCaps] = useState<ShareCapability[] | null>(null);
+  const [shareGateError, setShareGateError] = useState<string | null>(
+    shareEndedRef.current === "revoked"
+      ? "分享链接已被吊销，请联系白板所有者重新分享。"
+      : shareEndedRef.current === "changed"
+        ? "分享权限已变更，请刷新后重新进入。"
+        : null,
+  );
+  const [sharePasswordBusy, setSharePasswordBusy] = useState(false);
+  const [sharePasswordError, setSharePasswordError] = useState<string | null>(null);
+  const [sharePassword, setSharePassword] = useState("");
+  /** 下游一律传 null：token 不参与任何数据请求，cookie 由浏览器自动携带。 */
+  const shareToken: string | null = null;
+  /** 首屏读到的 token 只用于换取会话；hash 清掉后仍要能重试密码。 */
+  const initialShareTokenRef = useRef(shareSource.token);
+  const initialShareLegacyRef = useRef(shareSource.legacy);
+
+  useEffect(() => {
+    let alive = true;
+    if (shareEndedRef.current) return;
+    const token = initialShareTokenRef.current;
+    setShareGate("checking");
+    if (token) {
+      void exchangeShareSession({ boardId, token }).then((res) => {
+        if (!alive) return;
+        if (res.ok) {
+          setShareCaps(res.data.capabilities as ShareCapability[]);
+          setShareGate("ready");
+          clearShareTokenFromUrl(initialShareLegacyRef.current);
+        } else if (res.code === "SHARE_PASSWORD_REQUIRED") {
+          setShareGate("password");
+        } else {
+          setShareGateError(res.message ?? "分享链接无效或已失效");
+          setShareGate("error");
+        }
+      });
+    } else {
+      // 刷新页面后没有 token：用已有 cookie 恢复能力位；没有会话就按普通访客继续。
+      void fetchShareSession(boardId).then((res) => {
+        if (!alive) return;
+        if (res.ok && res.data.active && res.data.capabilities) {
+          setShareCaps(res.data.capabilities as ShareCapability[]);
+        }
+        setShareGate("ready");
+      });
+    }
+    return () => {
+      alive = false;
+    };
+  }, [boardId]);
+
+  const submitSharePassword = useCallback(
+    async (password: string) => {
+      const token = initialShareTokenRef.current;
+      if (!token || sharePasswordBusy) return;
+      setSharePasswordBusy(true);
+      setSharePasswordError(null);
+      const res = await exchangeShareSession({ boardId, token, password });
+      setSharePasswordBusy(false);
+      if (res.ok) {
+        setShareCaps(res.data.capabilities as ShareCapability[]);
+        setShareGate("ready");
+        clearShareTokenFromUrl(initialShareLegacyRef.current);
+        return;
+      }
+      setSharePasswordError(
+        res.code === "INVALID_SHARE_PASSWORD"
+          ? "访问密码不正确"
+          : res.code === "TOO_MANY_ATTEMPTS"
+            ? "尝试太频繁，请 15 分钟后再试"
+            : (res.message ?? "进入失败，请重试"),
+      );
+    },
+    [boardId, sharePasswordBusy],
+  );
   const collabState = storeState?.collab ?? null;
   const collabRole = collabState?.role ?? "unknown";
   const requestedViewOnly =
@@ -524,6 +611,28 @@ export function BoardPage({ boardId }: { boardId: string }) {
     if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = setTimeout(() => setNotice(null), 4000);
   }, []);
+
+  /**
+   * OAuth 登录回调落到白板页：没有经过 AuthFlow，所以在这里补一次认领入口。
+   * 只认「白板页发起」且密码登录弹窗还没消费过的意图；首页 OAuth 没有标记，不弹。
+   */
+  const [claimPreview, setClaimPreview] = useState<ClaimPreview | null>(null);
+  const claimIntentCheckedRef = useRef(false);
+  useEffect(() => {
+    if (claimIntentCheckedRef.current) return;
+    if (!storeState?.authenticated) return;
+    if (!hasUnpromptedClaimIntent()) return;
+    claimIntentCheckedRef.current = true;
+    void (async () => {
+      const res = await fetchClaimPreview();
+      if (res.ok && res.data.count > 0 && res.data.guestActive !== false) {
+        markClaimIntentPrompted();
+        setClaimPreview(res.data);
+        return;
+      }
+      if (res.ok) clearClaimIntentFromBoard();
+    })();
+  }, [storeState?.authenticated]);
 
   useEffect(
     () => () => {
@@ -620,6 +729,11 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const runExport = useCallback(
     async (format: ExportFormat, overrides: { pdfScale?: number } = {}) => {
       if (exportBusy || !api) return;
+      // PDF 走服务端封装，受 export 能力位约束；PNG / SVG 是纯客户端渲染，无法在服务端阻止。
+      if (format === "pdf" && shareCaps && !shareCaps.includes("export")) {
+        notify("当前分享链接不允许导出 PDF，可改用 PNG / SVG");
+        return;
+      }
       setExportBusy(true);
       const result = await exportBoard(api, displayTitle, format, {
         shareToken,
@@ -656,7 +770,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
           : `已导出 ${format.toUpperCase()}：${result.fileName}`,
       );
     },
-    [api, boardId, displayTitle, exportBusy, exportTransparent, notify, shareToken],
+    [api, boardId, displayTitle, exportBusy, exportTransparent, notify, shareCaps, shareToken],
   );
 
   // 被所有者移出：只提示一次；画布已由协作层转成只读并停止重连
@@ -674,10 +788,10 @@ export function BoardPage({ boardId }: { boardId: string }) {
   // 老链接兼容一个版本：`?share=` 仍可读，但离开 query 是既定方向，给一次提示
   const legacyShareNotified = useRef(false);
   useEffect(() => {
-    if (!shareInfo.legacy || legacyShareNotified.current) return;
+    if (!initialShareLegacyRef.current || legacyShareNotified.current) return;
     legacyShareNotified.current = true;
     notify("分享链接已升级为 #share= 形式，请向所有者索取新链接；旧链接将在下个版本停用");
-  }, [shareInfo.legacy, notify]);
+  }, [notify]);
 
   /**
    * 白板级成员管理（仅 owner）：右键在线头像 → 改角色 / 移出。
@@ -744,6 +858,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
   };
 
   useEffect(() => {
+    if (shareGate !== "ready") return;
     let alive = true;
     thumbScheduledRef.current = false;
     setScene(null);
@@ -762,7 +877,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
     return () => {
       alive = false;
     };
-  }, [boardId]);
+  }, [boardId, shareGate]);
 
   /**
    * 首帧缩略图：画布就绪与身份握手谁先完成不确定，两边都调一次，内部只放行一次。
@@ -802,7 +917,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
   }, [boardId, owner, serverTitle, title]);
 
   useEffect(() => {
-    // 打开次数：列表容量 15 的淘汰排序依据；fire-and-forget，不阻塞首帧
+    // 打开次数：历史统计字段，容量与淘汰已下线，不再参与任何排序
     markBoardOpened(boardId);
   }, [boardId]);
 
@@ -1042,6 +1157,81 @@ export function BoardPage({ boardId }: { boardId: string }) {
     };
   }, [boardId, scene]);
 
+  /**
+   * 分享会话换取中 / 需要密码 / 链接失效。必须在 `if (!scene)` 的加载态里也能显示，
+   * 否则会话未就绪时页面会一直停在 spinner，用户看不到密码输入框。
+   */
+  const shareGateOverlay =
+    shareGate !== "ready" ? (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="分享链接"
+        data-testid="share-gate"
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 80,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "var(--surface-overlay, rgba(20, 20, 24, 0.72))",
+          backdropFilter: "blur(4px)",
+        }}
+      >
+        <div
+          style={{
+            width: "min(360px, calc(100vw - 32px))",
+            padding: "var(--space-4, 20px)",
+            borderRadius: 12,
+            background: "var(--surface-raised, #fff)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "var(--space-3, 12px)",
+          }}
+        >
+          {shareGate === "checking" ? (
+            <p style={{ margin: 0 }}>正在验证分享链接…</p>
+          ) : shareGate === "error" ? (
+            <>
+              <strong>无法进入</strong>
+              <p style={{ margin: 0, color: "var(--text-secondary)" }}>{shareGateError}</p>
+              <button className="wb-btn wb-btn--ghost wb-btn--pill" type="button" onClick={() => window.location.reload()}>
+                重试
+              </button>
+            </>
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submitSharePassword(sharePassword);
+              }}
+              style={{ display: "flex", flexDirection: "column", gap: "var(--space-3, 12px)" }}
+            >
+              <strong>该分享链接需要访问密码</strong>
+              <input
+                className="wb-input"
+                type="password"
+                autoFocus
+                autoComplete="current-password"
+                value={sharePassword}
+                onChange={(event) => setSharePassword(event.target.value)}
+                placeholder="请输入访问密码"
+                data-testid="share-password-input"
+                style={{ height: 36, padding: "0 10px", borderRadius: 8, border: "1px solid var(--border-default)" }}
+              />
+              {sharePasswordError ? (
+                <span style={{ color: "var(--danger-text, #c0392b)", fontSize: 13 }}>{sharePasswordError}</span>
+              ) : null}
+              <button className="wb-btn wb-btn--primary wb-btn--pill" type="submit" disabled={sharePasswordBusy || !sharePassword}>
+                {sharePasswordBusy ? "验证中…" : "进入白板"}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    ) : null;
+
   if (!scene) {
     return (
       <div className="wb-board">
@@ -1052,14 +1242,17 @@ export function BoardPage({ boardId }: { boardId: string }) {
           <span className="wb-board__name">正在加载白板…</span>
         </div>
         <div className="wb-board__canvas" style={{ display: "grid", placeItems: "center" }}>
-          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-3)" }}>
-            <span className="wb-spinner wb-spinner--dark" aria-hidden />
-            <span className="wb-caption">正在加载白板</span>
-            <code className="wb-mono" data-testid="board-id" style={{ color: "var(--text-secondary)" }}>
-              {boardId}
-            </code>
-          </div>
+          {shareGate === "ready" ? (
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-3)" }}>
+              <span className="wb-spinner wb-spinner--dark" aria-hidden />
+              <span className="wb-caption">正在加载白板</span>
+              <code className="wb-mono" data-testid="board-id" style={{ color: "var(--text-secondary)" }}>
+                {boardId}
+              </code>
+            </div>
+          ) : null}
         </div>
+        {shareGateOverlay}
       </div>
     );
   }
@@ -1084,9 +1277,42 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const shownUsers = users.slice(0, 4);
   const extraUsers = users.length - shownUsers.length;
   const pageHref = window.location.pathname + window.location.search;
+  // 板内登录带 from=board：登录成功后才会弹「历史临时板是否转入账号」，并能回跳到当前板。
+  const loginHref = `/login?next=${encodeURIComponent(pageHref)}&from=board`;
 
   return (
     <div className="wb-board">
+      {/*
+        M5-3：分享会话换取中 / 需要密码 / 链接失效。
+        在会话就绪前不加载画布，避免先以“无权限”状态打一堆 404。
+      */}
+      {shareGateOverlay}
+
+      {/* 无 download 能力位（read 链接默认）：画布上覆盖预览水印，增加截图外流的可识别性。 */}
+      {shareGate === "ready" && shareCaps && !shareCaps.includes("download") ? (
+        <div
+          aria-hidden="true"
+          data-testid="share-preview-watermark"
+          style={{ position: "fixed", inset: 0, zIndex: 40, pointerEvents: "none", overflow: "hidden" }}
+        >
+          <div
+            style={{
+              position: "absolute",
+              top: "50%",
+              left: "50%",
+              transform: "translate(-50%, -50%) rotate(-24deg)",
+              fontSize: 28,
+              fontWeight: 600,
+              letterSpacing: 2,
+              color: "rgba(120, 120, 130, 0.18)",
+              whiteSpace: "nowrap",
+              userSelect: "none",
+            }}
+          >
+            {displayTitle} · 预览模式 · 禁止下载原图
+          </div>
+        </div>
+      ) : null}
       <header className="wb-board__topbar">
         <a className="wb-board__back" href={backHref} aria-label="返回上一级" data-testid="board-back" onClick={handleBack}>
           <IconBack />
@@ -1101,7 +1327,15 @@ export function BoardPage({ boardId }: { boardId: string }) {
           </div>
         </div>
 
-        {isGuest && !readonly ? <GuestBadge /> : null}
+        {isGuest && !readonly ? (
+          <GuestBadge
+            title={
+              boardId === PUBLIC_BOARD_ID
+                ? "公共临时板：所有游客共用这一块，任何人可编辑或清空；登录后可创建属于自己的白板"
+                : "当前以游客身份编辑，登录后可保存到账号"
+            }
+          />
+        ) : null}
         {readonly ? (
           <span className="wb-badge wb-badge--readonly" data-testid="readonly-badge">
             <IconLock />
@@ -1180,7 +1414,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
           <a
             className="wb-user-chip"
             data-testid="header-login"
-            href={`/login?next=${encodeURIComponent(pageHref)}`}
+            href={loginHref}
+            onClick={() => markClaimIntentFromBoard()}
           >
             <UserMark />
             <span className="wb-caption">登录</span>
@@ -1308,8 +1543,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
           ) : null}
         </div>
 
-        {/* 非所有者：把当前画布内容复制成自己的新白板（登录用户） */}
-        {!isGuest && user && role !== "owner" ? (
+        {/* 非所有者：把当前画布内容复制成自己的新白板（登录用户；分享链接需 copy 能力位） */}
+        {!isGuest && user && role !== "owner" && (!shareCaps || shareCaps.includes("copy")) ? (
           <button
             className="wb-user-chip"
             type="button"
@@ -1441,7 +1676,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
       {isGuest && !readonly && !bannerDismissed ? (
         <SaveToAccountBanner
           onLogin={() => {
-            window.location.href = `/login?next=${encodeURIComponent(pageHref)}`;
+            markClaimIntentFromBoard();
+            window.location.href = loginHref;
           }}
           onDismiss={dismissBanner}
         />
@@ -1713,7 +1949,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         />
       ) : null}
 
-      {copyOpen && !isGuest && user && role !== "owner" ? (
+      {copyOpen && !isGuest && user && role !== "owner" && (!shareCaps || shareCaps.includes("copy")) ? (
         <CopyBoardDialog
           boardId={boardId}
           shareToken={shareToken}
@@ -1731,6 +1967,21 @@ export function BoardPage({ boardId }: { boardId: string }) {
             bridgeRef.current?.replaceElements(elements);
             setCloudOpen(false);
             notify(`已从「${title}」载入画布`);
+          }}
+        />
+      ) : null}
+
+      {claimPreview ? (
+        <ClaimDialog
+          preview={claimPreview}
+          onClose={() => setClaimPreview(null)}
+          onClaimed={(result) => {
+            setClaimPreview(null);
+            clearClaimIntentFromBoard();
+            if (result.transferred === 0) return;
+            void migrateGuestLocalData(result.userId, result.boards.map((board) => board.id)).finally(() => {
+              notify(`已转入 ${result.transferred} 块临时板`);
+            });
           }}
         />
       ) : null}
@@ -1818,8 +2069,8 @@ function isValidShareToken(token: string | null): token is string {
  * 选 fragment 而不是 `/s/:token` 路径的理由：fragment 不会随 HTTP 请求发给服务端，
  * 因此不会出现在 access log、反向代理日志和静态资源请求的 Referer 里；路径/query
  * 都会进日志。fragment 也不改变现有路由，不需要新增 `/s/:token` 的落地页。
- * 老 `?share=` 保留读取**一个版本**，由调用方提示升级；token 在 REST/WS 中
- * 走 `x-share-token` 头与 join payload，不再回到 URL。
+ * 老 `?share=` 保留读取**一个版本**，由调用方提示升级；token 只用于调用一次
+ * `POST /api/share-sessions` 换取 HttpOnly cookie，之后 REST / WS 都不再携带 token。
  */
 function readShareToken(): { token: string | null; legacy: boolean } {
   const hash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
@@ -1829,6 +2080,29 @@ function readShareToken(): { token: string | null; legacy: boolean } {
   const fromQuery = new URLSearchParams(window.location.search).get("share");
   if (isValidShareToken(fromQuery)) return { token: fromQuery, legacy: true };
   return { token: null, legacy: false };
+}
+
+/** 读取并清除“分享会话被服务端终止”的一次性标记（由 BoardCollab 写入后整页重载）。 */
+function takeShareEndedReason(): string | null {
+  try {
+    const value = sessionStorage.getItem("wb:shareEnded");
+    if (value) sessionStorage.removeItem("wb:shareEnded");
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+/** 换取会话成功后立刻把 token 从地址栏抹掉：截图 / 复制地址 / 历史记录都不再带它。 */
+function clearShareTokenFromUrl(legacy: boolean): void {  const url = new URL(window.location.href);
+  if (legacy) url.searchParams.delete("share");
+  const hash = url.hash.startsWith("#") ? url.hash.slice(1) : "";
+  if (hash) {
+    const params = new URLSearchParams(hash);
+    params.delete("share");
+    url.hash = params.toString();
+  }
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 const BANNER_KEY = "wb:saveBannerDismissed";

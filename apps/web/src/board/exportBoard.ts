@@ -124,7 +124,6 @@ async function requestPdfBlob(params: {
         "Content-Type": "image/png",
         // 自定义头强制跨站请求走预检，与图片上传同一套 CSRF 口径
         "x-wb-export": "1",
-        ...(params.shareToken ? { "x-share-token": params.shareToken } : {}),
       },
       body: raster,
       credentials: "include",

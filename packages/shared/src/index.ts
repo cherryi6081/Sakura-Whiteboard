@@ -10,6 +10,29 @@ export type BoardRole = (typeof BOARD_ROLES)[number];
 export const SHARE_PERMISSIONS = ['read', 'edit'] as const;
 export type SharePermission = (typeof SHARE_PERMISSIONS)[number];
 
+/**
+ * 分享链接能力位（M5-3）。`permission` 只保留为历史列与展示口径，
+ * 真正的授权判定一律看能力位：
+ * - `view`：读画布（快照 / op 补拉 / 缩略图 / 图片预览）
+ * - `edit`：写 op
+ * - `copy`：把整板复制到自己的空间
+ * - `export`：服务端 PDF 导出
+ * - `download`：取图片原图（无此位时只能拿预览态签名）
+ */
+export const SHARE_CAPABILITIES = ['view', 'edit', 'copy', 'export', 'download'] as const;
+export type ShareCapability = (typeof SHARE_CAPABILITIES)[number];
+
+export const DEFAULT_READ_CAPABILITIES: readonly ShareCapability[] = ['view'];
+export const DEFAULT_EDIT_CAPABILITIES: readonly ShareCapability[] = [
+  'view',
+  'edit',
+  'copy',
+  'export',
+  'download',
+];
+/** 登录成员 / 所有者：不受分享能力位约束。 */
+export const ALL_CAPABILITIES: readonly ShareCapability[] = DEFAULT_EDIT_CAPABILITIES;
+
 export const OP_KINDS = ['upsert', 'delete', 'zindex'] as const;
 export type OpKind = (typeof OP_KINDS)[number];
 

@@ -20,3 +20,33 @@ export function bindBoardNamespace(ns: Namespace | null): void {
 export function broadcastToBoard(boardId: string, event: string, payload: unknown): void {
   boardNamespace?.to(`board:${boardId}`).emit(event, payload as never);
 }
+
+/**
+ * 分享链接被吊销 / 权限变更时，把仍在房间里的对应连接踢下线。
+ *
+ * 分享会话是 cookie 鉴权的，撤销链接后服务端已经拒绝新请求；但已 join 的 WS
+ * 连接仍持有旧 role，所以这里按 `socket.data.shareLinkId` 精确断开，
+ * 并通过 `serverSideEmit` 让其它实例也执行同样动作（多实例部署）。
+ */
+export type ShareKickReason = 'revoked' | 'changed';
+
+export async function kickLocalShareSockets(
+  ns: Namespace,
+  boardId: string,
+  linkId: string,
+  reason: ShareKickReason,
+): Promise<void> {
+  const sockets = await ns.local.in(`board:${boardId}`).fetchSockets();
+  for (const socket of sockets) {
+    if (socket.data?.shareLinkId !== linkId) continue;
+    socket.emit('share:ended', { reason });
+    socket.disconnect(true);
+  }
+}
+
+export function kickShareLinkSockets(boardId: string, linkId: string, reason: ShareKickReason): void {
+  const ns = boardNamespace;
+  if (!ns) return;
+  ns.serverSideEmit('share:kick', { boardId, linkId, reason });
+  void kickLocalShareSockets(ns, boardId, linkId, reason).catch(() => undefined);
+}

@@ -24,9 +24,6 @@ export type EditRequestSummary = EditRequest & {
   avatarUrl: string | null;
 };
 
-const shareHeaders = (shareToken?: string | null): Record<string, string> | undefined =>
-  shareToken ? { "x-share-token": shareToken } : undefined;
-
 export function requestEditAccess(
   boardId: string,
   shareToken?: string | null,
@@ -34,7 +31,6 @@ export function requestEditAccess(
 ): Promise<ApiResult<{ request: EditRequest }>> {
   return request<{ request: EditRequest }>(`/api/boards/${encodeURIComponent(boardId)}/edit-requests`, {
     method: "POST",
-    headers: shareHeaders(shareToken),
     body: JSON.stringify({ note: note ?? undefined }),
   });
 }
@@ -45,7 +41,6 @@ export function fetchMyEditRequest(
 ): Promise<ApiResult<{ request: EditRequest | null; role: string }>> {
   return request<{ request: EditRequest | null; role: string }>(
     `/api/boards/${encodeURIComponent(boardId)}/edit-requests/mine`,
-    { headers: shareHeaders(shareToken) },
   );
 }
 

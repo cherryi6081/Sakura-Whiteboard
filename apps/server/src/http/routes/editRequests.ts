@@ -13,7 +13,7 @@ import {
   submitEditRequest,
 } from '../../domain/editRequests.js';
 import { requireOwner } from './shares.js';
-import { shareTokenOf } from './assets.js';
+import { shareSessionOf } from '../../auth/shareSession.js';
 
 /**
  * 申请编辑权限 REST。
@@ -68,7 +68,7 @@ editRequestsRouter.post(
     const userId = requireUser(req);
     const { note } = createSchema.parse(req.body ?? {});
 
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     if (access.role !== 'viewer') {
       throw new AppError(409, 'ALREADY_HAS_EDIT', '你已经有这块白板的编辑权限');
@@ -98,7 +98,7 @@ editRequestsRouter.get(
     const boardId = boardIdSchema.parse(req.params.id);
     const userId = requireUser(req);
 
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
 
     res.json({ request: await latestEditRequestOf(boardId, userId), role: access.role });

@@ -108,6 +108,34 @@ export const pdfExportIpRule = (ip: string): RateLimitRule => ({
   windowSeconds: PDF_EXPORT_WINDOW_SECONDS,
 });
 
+/**
+ * 分享会话换取（M5-3）：按 IP 与按 token 哈希双闸门。
+ * 密码错误单独用更长的窗口，避免“拿到链接后在线爆破密码”。
+ */
+export const SHARE_EXCHANGE_IP_LIMIT = 20;
+export const SHARE_EXCHANGE_LINK_LIMIT = 10;
+export const SHARE_EXCHANGE_WINDOW_SECONDS = 60;
+export const SHARE_PASSWORD_LIMIT = 5;
+export const SHARE_PASSWORD_WINDOW_SECONDS = 15 * 60;
+
+export const shareExchangeIpRule = (ip: string): RateLimitRule => ({
+  key: `rl:share:exchange:ip:${ip}`,
+  limit: SHARE_EXCHANGE_IP_LIMIT,
+  windowSeconds: SHARE_EXCHANGE_WINDOW_SECONDS,
+});
+
+export const shareExchangeLinkRule = (tokenHash: string): RateLimitRule => ({
+  key: `rl:share:exchange:link:${tokenHash}`,
+  limit: SHARE_EXCHANGE_LINK_LIMIT,
+  windowSeconds: SHARE_EXCHANGE_WINDOW_SECONDS,
+});
+
+export const sharePasswordRule = (tokenHash: string): RateLimitRule => ({
+  key: `rl:share:password:${tokenHash}`,
+  limit: SHARE_PASSWORD_LIMIT,
+  windowSeconds: SHARE_PASSWORD_WINDOW_SECONDS,
+});
+
 /** 直连部署（compose 暴露 8080）下 `req.ip` 即客户端地址；开发期经 Vite 代理会统一成回环地址。 */
 export function clientIp(req: Request): string {
   const raw = req.ip || req.socket.remoteAddress || 'unknown';

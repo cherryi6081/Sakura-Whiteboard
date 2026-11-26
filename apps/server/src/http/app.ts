@@ -10,6 +10,7 @@ import { accountSecurityRouter } from './routes/accountSecurity.js';
 import { guestRouter } from './routes/guest.js';
 import { publicBoardRouter } from './routes/publicBoard.js';
 import { sharesRouter } from './routes/shares.js';
+import { shareSessionsRouter } from './routes/shareSessions.js';
 import { boardMembersRouter } from './routes/boardMembers.js';
 import { editRequestsRouter } from './routes/editRequests.js';
 import { copyBoardRouter } from './routes/copyBoard.js';
@@ -63,6 +64,7 @@ export function createApp() {
   app.use('/api', guestRouter);
   app.use('/api', publicBoardRouter);
   app.use('/api', sharesRouter);
+  app.use('/api', shareSessionsRouter);
   app.use('/api', boardMembersRouter);
   app.use('/api', editRequestsRouter);
   app.use('/api', copyBoardRouter);

@@ -7,11 +7,14 @@ import { ASSET_MIME_TYPES, LIMITS } from '@whiteboard/shared';
 import { pool } from '../../infra/db.js';
 import { storage, StorageError } from '../../infra/storage.js';
 import { AppError } from '../middlewares/error.js';
+import { clientIp } from '../middlewares/rateLimit.js';
 import { identityOf } from '../../auth/identity.js';
 import { boardIdSchema } from '../../domain/opPage.js';
 import { resolveBoardAccess } from '../../domain/access.js';
 import { detectImage } from '../../domain/imageFile.js';
-import { assetRawPath, verifyAssetAccess } from '../../domain/assetUrl.js';
+import { assetRawPath, verifyAssetAccess, type AssetUrlVariant } from '../../domain/assetUrl.js';
+import { shareSessionOf } from '../../auth/shareSession.js';
+import { logShareAccess } from '../../domain/shareAudit.js';
 
 /**
  * 图片资产 REST（v1.1，开发文档 §4.6 第二章）。
@@ -35,12 +38,7 @@ const handle =
 /** 只解析原始字节；`inflate: false` 拒绝压缩体，避免解压炸弹。 */
 const rawImage = express.raw({ type: () => true, limit: LIMITS.assetMaxBytes, inflate: false });
 
-/** 分享 token 只用于"匿名凭链接进入"，不是身份；上传仍要求登录。 */
-export function shareTokenOf(req: Request): string | null {
-  const fromQuery = typeof req.query.share === 'string' ? req.query.share : null;
-  const fromHeader = typeof req.headers['x-share-token'] === 'string' ? req.headers['x-share-token'] : null;
-  return fromQuery ?? fromHeader;
-}
+/** 分享授权已收敛到 `wb_share` 会话 cookie；本文件不再读取 token。 */
 
 type AssetRow = {
   id: string;
@@ -106,7 +104,7 @@ assetsRouter.post(
       throw new AppError(401, 'UNAUTHENTICATED', '图片上传需要登录；游客与只读访客不可上传');
     }
 
-    const access = await resolveBoardAccess(boardId, identity, shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identity, await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     if (access.role === 'viewer') {
       throw new AppError(403, 'FORBIDDEN', '只有对该白板有编辑权的用户可以上传图片');
@@ -189,7 +187,7 @@ assetsRouter.get(
     const boardId = boardIdSchema.parse(req.params.id);
     const { limit } = listQuerySchema.parse(req.query);
 
-    const access = await resolveBoardAccess(boardId, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     if (access.role === 'viewer') throw new AppError(403, 'FORBIDDEN', '只有编辑者可以列出图片资产');
 
@@ -217,14 +215,31 @@ assetsRouter.get(
     const asset = await loadAsset(assetId);
     if (!asset || asset.status !== 'active') throw new AppError(404, 'NOT_FOUND', 'asset not found');
 
-    const access = await resolveBoardAccess(asset.board_id, identityOf(req), shareTokenOf(req));
+    const access = await resolveBoardAccess(asset.board_id, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'asset not found');
 
-    const { path, expiresAt } = assetRawPath(assetId);
+    // 没有 download 能力位（read 链接默认）：只签发预览变体，且有效期更短。
+    const downloadAllowed = access.capabilities.includes('download');
+    const { path, expiresAt, variant } = assetRawPath(assetId, { preview: !downloadAllowed });
+
+    if (access.shareLinkId) {
+      logShareAccess({
+        linkId: access.shareLinkId,
+        boardId: asset.board_id,
+        action: 'asset_url',
+        outcome: downloadAllowed ? 'original' : 'preview',
+        ip: clientIp(req),
+        userAgent: req.get('user-agent') ?? null,
+        detail: { assetId },
+      });
+    }
+
     res.json({
       assetId,
       url: path,
       expiresAt: expiresAt.toISOString(),
+      variant,
+      downloadAllowed,
       mime: asset.mime,
       size: asset.size_bytes,
       width: asset.width,
@@ -242,7 +257,8 @@ assetsRouter.get(
 
     const exp = typeof req.query.exp === 'string' ? req.query.exp : null;
     const sig = typeof req.query.sig === 'string' ? req.query.sig : null;
-    if (!verifyAssetAccess(assetId.data, exp, sig)) {
+    const variant: AssetUrlVariant = req.query.variant === 'preview' ? 'preview' : 'original';
+    if (!verifyAssetAccess(assetId.data, exp, sig, Date.now(), undefined, variant)) {
       throw new AppError(403, 'FORBIDDEN', 'asset signature invalid or expired');
     }
 
@@ -259,8 +275,15 @@ assetsRouter.get(
 
     res.setHeader('Content-Type', asset.mime);
     res.setHeader('Content-Length', String(bytes.length));
-    // 签名 URL 本身带时效；允许浏览器缓存到过期前，但用 private 避免共享缓存
-    res.setHeader('Cache-Control', 'private, max-age=600');
+    if (variant === 'preview') {
+      // 预览态：不进缓存、不允许另存为附件，降低“看一眼就搬走”的成本。
+      res.setHeader('Cache-Control', 'no-store');
+      res.setHeader('Content-Disposition', 'inline');
+      res.setHeader('X-Share-Preview', '1');
+    } else {
+      // 签名 URL 本身带时效；允许浏览器缓存到过期前，但用 private 避免共享缓存
+      res.setHeader('Cache-Control', 'private, max-age=600');
+    }
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');

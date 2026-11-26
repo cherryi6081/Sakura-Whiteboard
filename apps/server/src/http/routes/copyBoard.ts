@@ -9,12 +9,14 @@ import { resolveBoardAccess } from '../../domain/access.js';
 import { ensurePersonalSpace, resolveSpaceRole } from '../../domain/spaceAccess.js';
 import { copyBoardContents } from '../../domain/boardCopy.js';
 import { StorageError } from '../../infra/storage.js';
-import { shareTokenOf } from './assets.js';
+import { shareSessionOf } from '../../auth/shareSession.js';
+import { logShareAccess } from '../../domain/shareAudit.js';
+import { clientIp } from '../middlewares/rateLimit.js';
 
 /**
  * `POST /api/boards/:id/copy` —— 复制白板内容到调用者本人名下。
  *
- * - 只要能看到源板就能复制（owner / editor / viewer / 分享链接访客均可），但必须是登录用户；
+ * - 必须是登录用户；分享会话需要 `copy` 能力位（read 链接默认没有）。
  * - 目标空间缺省为个人空间；显式 `spaceId` 时要求在该空间有建板权限（owner / editor）；
  * - 只复制元素与图片资产，权限、分享链接、成员不会带过去（见 `domain/boardCopy.ts`）。
  */
@@ -42,8 +44,23 @@ copyBoardRouter.post(
     const identity = identityOf(req);
     if (!identity.userId) throw new AppError(401, 'UNAUTHENTICATED', '登录后才能复制到自己的空间');
 
-    const access = await resolveBoardAccess(boardId, identity, shareTokenOf(req));
+    const access = await resolveBoardAccess(boardId, identity, await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
+
+    // read 链接默认没有 copy 能力位：拒绝时记审计，便于所有者在列表里看到异常尝试。
+    if (!access.capabilities.includes('copy')) {
+      if (access.shareLinkId) {
+        logShareAccess({
+          linkId: access.shareLinkId,
+          boardId,
+          action: 'copy',
+          outcome: 'denied',
+          ip: clientIp(req),
+          userAgent: req.get('user-agent') ?? null,
+        });
+      }
+      throw new AppError(403, 'CAPABILITY_REQUIRED', '当前分享链接不允许复制白板');
+    }
 
     let targetSpaceId: string;
     if (spaceId) {

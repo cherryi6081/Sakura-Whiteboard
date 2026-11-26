@@ -111,7 +111,6 @@ export async function uploadBoardAsset(params: {
       headers: {
         "Content-Type": params.mime,
         "x-wb-upload": "1",
-        ...(params.shareToken ? { "x-share-token": params.shareToken } : {}),
       },
       body: params.blob,
       credentials: "include",
@@ -136,7 +135,6 @@ async function fetchAssetDescriptor(
   shareToken?: string | null,
 ): Promise<{ url: string; mime: string; width: number; height: number }> {
   const response = await fetch(`/api/assets/${encodeURIComponent(assetId)}/url`, {
-    headers: shareToken ? { "x-share-token": shareToken } : undefined,
     credentials: "include",
   });
   const payload = await readJson(response);
