@@ -34,6 +34,7 @@ import type { RefObject } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import {
   CAT_LABEL,
+  CAT_ORDER,
   CATALOG,
   categoryOfItem,
   catalogEntryOfItem,
@@ -91,8 +92,10 @@ function haystackOf(item: LibraryItem): string {
 
 type FilterState = {
   category: string;
-  /** 工程模板的二级：模板 slug；null = 一级 */
+  /** 模板的二级：模板 slug；null = 一级 */
   templateSlug: string | null;
+  /** 一级的行业筛选：`all` 或 CAT_LABEL 的类别 id */
+  industry: string;
   query: string;
 };
 
@@ -112,6 +115,59 @@ function setFlag(unit: HTMLElement, key: "wbOff" | "wbWide", on: boolean) {
   if (unit.dataset[key] !== next) {
     if (next) unit.dataset[key] = next;
     else delete unit.dataset[key];
+  }
+}
+
+/**
+ * 一级的行业分组标题。
+ *
+ * 原生网格是 React 渲染的 `.library-unit` 列表；这里把标题节点插到「该组第一张
+ * 可见卡片」之前，用 `grid-column: 1/-1` 占满整行。只在位置不对时插入、只在
+ * 文案变化时写 textContent，保证 MutationObserver 触发的下一轮是空操作（不会抖动）。
+ * 标题隐藏用 `display:none` 而不是移除：搜索 / 二级 / 单行业筛选时直接让位，
+ * 回到全部行业时再按需插回。
+ */
+function syncGroupHeaders(
+  grid: HTMLElement,
+  groups: Map<string, { first: HTMLElement | null; visible: number; total: number }>,
+  show: boolean,
+) {
+  const existing = new Map<string, HTMLElement>();
+  for (const node of Array.from(
+    grid.querySelectorAll<HTMLElement>(":scope > [data-wb-group]"),
+  )) {
+    existing.set(node.dataset.wbGroup ?? "", node);
+  }
+
+  for (const [cat, info] of groups) {
+    let header = existing.get(cat);
+    if (!header) {
+      header = document.createElement("div");
+      header.className = "wb-lib-group";
+      header.dataset.wbGroup = cat;
+      const name = document.createElement("span");
+      name.className = "wb-lib-group__name";
+      const count = document.createElement("span");
+      count.className = "wb-lib-group__n";
+      header.append(name, count);
+    }
+    const name = header.querySelector<HTMLElement>(".wb-lib-group__name");
+    const count = header.querySelector<HTMLElement>(".wb-lib-group__n");
+    const label = CAT_LABEL[cat as keyof typeof CAT_LABEL] ?? cat;
+    if (name && name.textContent !== label) name.textContent = label;
+    const total = String(info.total);
+    if (count && count.textContent !== total) count.textContent = total;
+
+    const hidden = !show || info.visible === 0 || !info.first;
+    const display = hidden ? "none" : "";
+    if (header.style.display !== display) header.style.display = display;
+    if (!hidden && info.first && header.nextElementSibling !== info.first) {
+      grid.insertBefore(header, info.first);
+    }
+  }
+
+  for (const [cat, header] of existing) {
+    if (!groups.has(cat)) header.remove();
   }
 }
 
@@ -152,6 +208,9 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
   unitMap.clear();
   wrap.classList.toggle("wb-lib-units--hidden", searching);
 
+  /** 一级分组：cat → 首个可见卡片 + 可见数 / 总数 */
+  const groups = new Map<string, { first: HTMLElement | null; visible: number; total: number }>();
+
   // 种子网格：索引一一对应 published 数组
   let publishedIndex = 0;
   if (publishedGrid) {
@@ -171,9 +230,26 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
       } else if (state.category !== "eng" || !entry) {
         visible = false;
       } else if (!state.templateSlug) {
-        visible = entry.kind === "template";
+        visible =
+          entry.kind === "template" &&
+          (state.industry === "all" || entry.cat === state.industry);
       } else {
         visible = entry.kind === "component" && Boolean(templateComponents?.has(entry.slug));
+      }
+
+      if (
+        entry?.kind === "template" &&
+        !searching &&
+        state.category === "eng" &&
+        !state.templateSlug
+      ) {
+        const group = groups.get(entry.cat) ?? { first: null, visible: 0, total: 0 };
+        group.total += 1;
+        if (visible) {
+          group.visible += 1;
+          if (!group.first) group.first = unit;
+        }
+        groups.set(entry.cat, group);
       }
 
       setFlag(unit, "wbOff", !visible);
@@ -185,7 +261,23 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
       // 一级点模板卡 = 进二级，不是插入；把归属写到 dataset 供点击拦截读取
       unit.dataset.wbKind = entry?.kind ?? "personal";
       unit.dataset.wbSlug = entry?.slug ?? "";
+      // 整图模板卡悬停显示名字（library.css 的 ::after 读这个属性）。
+      // 只给模板挂：二级元件已有面包屑，个人素材没有目录名，避免多出噪声。
+      // 走 dataset 而不是插入子节点，React 重渲染不会把它抹掉。
+      if (entry?.kind === "template" && entry.name) unit.dataset.wbName = entry.name;
+      else delete unit.dataset.wbName;
     }
+  }
+
+  if (publishedGrid) {
+    syncGroupHeaders(
+      publishedGrid,
+      groups,
+      state.category === "eng" &&
+        !searching &&
+        !state.templateSlug &&
+        state.industry === "all",
+    );
   }
 
   // 个人素材网格：可能只有「待定磁贴」、也可能拆成多个网格；逐个按 DOM 顺序对齐，
@@ -211,13 +303,21 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
   }
 }
 
-/** 搜索列表的缩略图：直接复用原生卡片里已经渲染好的 SVG，避免再跑一遍 exportToSvg */
+/**
+ * 搜索列表 / 二级预览的缩略图：直接复用原生卡片里已经渲染好的 SVG，
+ * 避免再跑一遍 exportToSvg（同一批数据、同一套渲染结果）。
+ * 记录「这张 slot 当前装的是哪个条目的图」，切换模板/搜索词导致 slot 复用时不残留旧图。
+ */
 function harvestThumbs(host: HTMLElement, unitMap: Map<string, HTMLElement>) {
   host.querySelectorAll<HTMLElement>("[data-wb-thumb-for]").forEach((slot) => {
-    if (slot.firstElementChild) return;
-    const unit = unitMap.get(slot.dataset.wbThumbFor ?? "");
+    const id = slot.dataset.wbThumbFor ?? "";
+    if (slot.dataset.wbThumbDone === id && slot.firstElementChild) return;
+    const unit = unitMap.get(id);
     const svg = unit?.querySelector("svg");
-    if (svg) slot.innerHTML = svg.outerHTML;
+    if (svg) {
+      slot.innerHTML = svg.outerHTML;
+      slot.dataset.wbThumbDone = id;
+    }
   });
 }
 
@@ -254,6 +354,7 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
 
   const [category, setCategory] = useState(DEFAULT_CATEGORY);
   const [templateSlug, setTemplateSlug] = useState<string | null>(null);
+  const [industry, setIndustry] = useState("all");
   const [query, setQuery] = useState("");
   const [revision, setRevision] = useState(0);
   const wasOpenRef = useRef(false);
@@ -263,16 +364,16 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
   const applyRef = useRef<() => void>(() => {});
   applyRef.current = () => {
     if (!host?.parentElement) return;
-    applyPanel(host, { category, templateSlug, query }, unitMapRef.current);
+    applyPanel(host, { category, templateSlug, industry, query }, unitMapRef.current);
     harvestThumbs(host, unitMapRef.current);
   };
-  const stateRef = useRef<FilterState>({ category, templateSlug, query });
-  stateRef.current = { category, templateSlug, query };
+  const stateRef = useRef<FilterState>({ category, templateSlug, industry, query });
+  stateRef.current = { category, templateSlug, industry, query };
 
   /**
    * 一级的模板卡默认是「点击插入」；这里把「点击卡片」改成进二级，
    * 插入整张模板的入口挪到二级顶部（和设计稿一致）。拖拽仍然走原生插入。
-   * 只在「工程模板一级、未搜索」时拦截，且只拦卡片主体（删除/复选框不动）。
+   * 只在「模板一级、未搜索」时拦截，且只拦卡片主体（删除/复选框不动）。
    */
   useEffect(() => {
     const intercept = (event: MouseEvent) => {
@@ -379,6 +480,7 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
           if (!open) {
             setCategory(DEFAULT_CATEGORY);
             setTemplateSlug(null);
+            setIndustry("all");
             setQuery("");
           }
         }
@@ -407,12 +509,12 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
     };
   }, [rootRef, host, api]);
 
-  // 类别 / 层级 / 搜索 / 条目数据变化时立即重贴，等不到下一个轮询
+  // 类别 / 层级 / 行业 / 搜索 / 条目数据变化时立即重贴，等不到下一个轮询
   useEffect(() => {
     if (!host?.parentElement) return;
-    applyPanel(host, { category, templateSlug, query }, unitMapRef.current);
+    applyPanel(host, { category, templateSlug, industry, query }, unitMapRef.current);
     harvestThumbs(host, unitMapRef.current);
-  }, [host, category, templateSlug, query, revision]);
+  }, [host, category, templateSlug, industry, query, revision]);
 
   const catalog = useMemo(() => {
     const items = currentItems();
@@ -439,13 +541,25 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
             };
           })
       : [];
-    return { items, published, personal, templates, components, hits };
-  }, [revision, query]);
+    // 行业分组：只保留当前实际有模板的类别（设计稿里尚未落地的类别不进下拉）
+    const groups = CAT_ORDER.map((cat) => ({
+      cat,
+      label: CAT_LABEL[cat],
+      count: templates.filter((item) => catalogEntryOfItem(item.id)?.cat === cat).length,
+    })).filter((group) => group.count > 0);
+    const shownTemplates =
+      industry === "all"
+        ? templates
+        : templates.filter((item) => catalogEntryOfItem(item.id)?.cat === industry);
+    return { items, published, personal, templates, components, hits, groups, shownTemplates };
+  }, [revision, query, industry]);
 
   const activeTemplate = templateSlug
     ? catalog.templates.find((item) => catalogEntryOfItem(item.id)?.slug === templateSlug)
     : null;
-  const activeName = activeTemplate ? (catalogEntryOfItem(activeTemplate.id)?.name ?? "") : "";
+  const activeEntry = activeTemplate ? catalogEntryOfItem(activeTemplate.id) : null;
+  const activeName = activeEntry?.name ?? "";
+  const activeCatLabel = activeEntry ? CAT_LABEL[activeEntry.cat] : "";
   const activeComponents = templateSlug
     ? catalog.components.filter((item) =>
         componentSlugsOfTemplate(templateSlug).includes(catalogEntryOfItem(item.id)?.slug ?? ""),
@@ -501,6 +615,7 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
                 setQuery("");
                 setCategory(item.id);
                 setTemplateSlug(null);
+                setIndustry("all");
               }}
             >
               {item.label}
@@ -548,17 +663,42 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
         ) : null}
       </label>
 
+      {/* 一级的行业分组：全部行业时网格里插分组标题，选中单行业时只留该组卡片。 */}
+      {!searching && category === "eng" && !templateSlug ? (
+        <label className="wb-libbar__filter">
+          <span className="wb-libbar__filter-label">行业</span>
+          <span className="wb-libbar__select">
+            <select
+              value={industry}
+              aria-label="按行业筛选模板"
+              onChange={(event) => setIndustry(event.target.value)}
+            >
+              <option value="all">全部行业 · {catalog.templates.length}</option>
+              {catalog.groups.map((group) => (
+                <option key={group.cat} value={group.cat}>
+                  {group.label} · {group.count}
+                </option>
+              ))}
+            </select>
+            <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+              <path d="M2 4l3 3 3-3" />
+            </svg>
+          </span>
+        </label>
+      ) : null}
+
       {searching ? (
         <div className="wb-libbar__hits" role="list" aria-label="搜索结果">
           <div className="wb-libbar__hits-head">
-            「{query.trim()}」· {catalog.hits.length} 条 · 全部类别
+            「{query.trim()}」· {catalog.hits.length} 条 · 全部行业
           </div>
           {catalog.hits.map((hit) => {
+            const catLabel = hit.entry ? CAT_LABEL[hit.entry.cat] : "";
             const meta =
               hit.kind === "template"
-                ? "整图模板 · 点开查看元件"
+                ? `整图模板 · ${catLabel} · 点开查看元件`
                 : hit.kind === "component"
-                  ? `元件 · 属于 ${hit.owners.join("、")}`
+                  ? `元件 · ${catLabel} · 属于 ${hit.owners.join("、")}`
                   : "自建素材 · 点击插入";
             return (
               <div className="wb-lib-hit" role="listitem" key={hit.item.id}>
@@ -585,39 +725,54 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
           })}
         </div>
       ) : category === "eng" ? (
-        templateSlug ? (
+        templateSlug && activeTemplate ? (
           <>
             <div className="wb-libbar__crumb">
               <button
                 type="button"
                 className="wb-libbar__back"
-                aria-label="返回工程模板"
-                title="返回工程模板"
+                aria-label="返回模板列表"
+                title="返回模板列表"
                 onClick={backToLevelOne}
               >
                 ‹
               </button>
               <button type="button" className="wb-libbar__crumb-path" onClick={backToLevelOne}>
-                工程模板<span className="sep">/</span>
+                模板<span className="sep">/</span>
+                {activeCatLabel}
+                <span className="sep">/</span>
                 <b>{activeName}</b>
               </button>
-              <button
-                type="button"
-                className="wb-libbar__insert"
-                onClick={() => {
-                  if (activeTemplate) insertItem(activeTemplate.id);
-                }}
-              >
-                插入此模板
-              </button>
             </div>
+            {/* 放大预览：直接复用一级模板卡里已渲染的 SVG（harvestThumbs 填进来），
+                容器固定高度 + preserveAspectRatio 默认 meet，等比缩放、不拉伸、四周留白。 */}
+            <div
+              className="wb-libbar__preview"
+              data-wb-thumb-for={activeTemplate.id}
+              role="img"
+              aria-label={`${activeName} 模板预览`}
+            />
+            <button
+              type="button"
+              className="wb-libbar__insert wb-libbar__insert--block"
+              onClick={() => {
+                if (activeTemplate) insertItem(activeTemplate.id);
+              }}
+            >
+              插入此模板
+            </button>
             <div className="wb-libbar__meta">
               <span>{activeComponents.length} 个元件 · 点击元件插入</span>
             </div>
           </>
         ) : (
           <div className="wb-libbar__meta">
-            <span>共 {catalog.templates.length} 张模板 · 点一张查看元件</span>
+            <span>
+              {industry === "all"
+                ? `共 ${catalog.templates.length} 张模板`
+                : `${CAT_LABEL[industry as keyof typeof CAT_LABEL] ?? industry} · ${catalog.shownTemplates.length} 张模板`}
+              {" · 点一张查看元件"}
+            </span>
             <button
               type="button"
               className="wb-libbar__restore"
@@ -669,7 +824,7 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
                   插入此模板
                 </button>
                 <button type="button" className="wb-libbar__restore" onClick={backToLevelOne}>
-                  返回工程模板
+                  返回模板列表
                 </button>
               </div>
             </>

@@ -308,6 +308,47 @@
   width: 100%;
 }
 
+/*
+ * 整图模板卡悬停显示名字。
+ *
+ * 名字来自 data-wb-name（CATALOG 里的目录名，与搜索列表、二级面包屑同一字段），
+ * 由 NativeLibraryTools 在贴过滤标记时写入。用 ::after + attr() 画在卡片底部内侧：
+ * - 绝对定位 + 左右贴边，宽度就是卡片宽度，长名 nowrap + ellipsis，
+ *   不会撑破卡片、也不会溢出素材库面板被裁切；
+ * - 不占文档流、不改变卡片尺寸与网格间距，悬停不会跳格；
+ * - 只做 90ms 透明度过渡，没有延迟，鼠标移入即显、移出即隐，不闪；
+ * - pointer-events:none，不挡卡片点击、拖拽和右上角删除/多选；
+ * - 深色半透明底 + 白字，压过深浅两种缩略图内容，两种主题下都 ≥10:1。
+ */
+.wb-libbar-on .library-unit[data-wb-name]::after {
+  content: attr(data-wb-name);
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  box-sizing: border-box;
+  max-width: 100%;
+  padding: 3px 6px 4px;
+  overflow: hidden;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: color-mix(in srgb, var(--neutral-950) 86%, transparent);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 90ms linear;
+  pointer-events: none;
+}
+
+.wb-libbar-on .library-unit[data-wb-name]:hover::after,
+.wb-libbar-on .library-unit[data-wb-name]:focus-within::after {
+  opacity: 1;
+}
+
 /* 搜索态：结果由注入列表接管，原生网格整体让位 */
 .wb-lib-units--hidden {
   display: none !important;
@@ -391,6 +432,45 @@
 .wb-libbar__insert:hover {
   border-color: var(--rose-600);
   background: color-mix(in srgb, var(--rose-600) 20%, var(--surface-raised));
+}
+
+/* 二级：整宽的「插入此模板」（原来缩在面包屑右侧，按新结构下移到预览图之后） */
+.wb-libbar__insert--block {
+  width: 100%;
+  height: 30px;
+  margin-left: 0;
+  font-size: 12px;
+}
+
+/*
+ * 二级：模板放大预览。
+ * 图源不是新资源：NativeLibraryTools 把一级模板卡里已渲染的 SVG 原样拷进这个槽位
+ * （harvestThumbs），这里只负责摆放大。SVG 的 preserveAspectRatio 默认 meet，
+ * 配上固定高度 + 8px 内边距，就是等比缩放 + 四周留白，任何模板比例都不拉伸。
+ * 高度按视口夹在 128–190px：900 高时 190px，矮屏自动收，把剩余高度留给元件网格
+ * （网格容器本身 flex:1 + min-height:0，在面板内滚动）。
+ * 底色用 --paper：夜间库卡片也是白纸板，放大图跟卡片同底，不会冒出突兀白块。
+ */
+.wb-libbar__preview {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: clamp(128px, 22vh, 190px);
+  padding: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--paper);
+}
+
+.wb-libbar__preview svg {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  /* 原生卡片的缩略图在深色主题下会套 --theme-filter，预览是放在白纸板上的，
+     不能再反色，否则线稿会消失 */
+  filter: none;
 }
 
 /* ---------- 搜索结果列表 ---------- */
@@ -490,6 +570,100 @@
   margin-left: 0;
 }
 
+/* ---------- 一级：行业分组 ---------- */
+
+/* 分组下拉：和搜索框同一套胶囊骨架，只把「行业」标签放在左侧 */
+.wb-libbar__filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-libbar__filter-label {
+  flex: 0 0 auto;
+  color: var(--ink-faint);
+  font-size: 11px;
+}
+
+.wb-libbar__select {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+  transition: border-color var(--dur-fast) var(--ease-standard);
+}
+
+.wb-libbar__select:focus-within {
+  border-color: var(--line-strong);
+}
+
+.wb-libbar__select select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0 16px 0 0;
+  border: 0;
+  outline: none;
+  appearance: none;
+  -webkit-appearance: none;
+  background: transparent;
+  color: var(--ink-strong);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wb-libbar__select select:focus-visible {
+  outline: none;
+}
+
+.wb-libbar__select svg {
+  position: absolute;
+  right: 11px;
+  fill: none;
+  stroke: var(--ink-faint);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+}
+
+/*
+ * 行业分组标题：插在原生网格里，占满整行。
+ * 只读 `data-wb-group` 节点的样式；显隐由 NativeLibraryTools 写 style.display。
+ */
+.wb-lib-group {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  padding: 10px 2px 3px;
+  border-bottom: 1px solid var(--line-soft);
+  color: var(--ink-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.wb-lib-group:first-child {
+  padding-top: 0;
+}
+
+.wb-lib-group__n {
+  color: var(--ink-faint);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 /* ==========================================================================
  * 夜间覆写（design/night-sidebar-design.html §01）
  *
@@ -527,6 +701,20 @@
   .wb-libbar__search:has(input:focus-visible):not([data-pointer-focus="1"]) {
   border-color: #d39ab1;
   box-shadow: 0 0 0 2px color-mix(in srgb, #d39ab1 24%, transparent);
+}
+
+/* 行业下拉：边界与搜索框同档；下拉面板本身用 color-scheme 跟随深色 */
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__select {
+  border-color: #66718a;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__select:focus-within {
+  border-color: #d39ab1;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #d39ab1 24%, transparent);
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__select select {
+  color-scheme: dark;
 }
 
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__back:hover {
@@ -572,5 +760,13 @@
   box-shadow:
     inset 0 0 0 3px #2a3654,
     inset 0 0 0 4px #66718a;
+}
+
+/* 放大预览沿用卡片的「白纸板 + 深色内框」，深色面板上不会变成一块裸白 */
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__preview {
+  border-color: #2b3552;
+  box-shadow:
+    inset 0 0 0 3px #232d45,
+    inset 0 0 0 4px #2b3552;
 }
 

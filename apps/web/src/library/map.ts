@@ -62,6 +62,21 @@ export const TEMPLATE_COMPONENTS: Record<string, readonly string[]> = {
     "el-ops-stage", "el-ops-arrow", "el-ops-branch", "el-ops-test", "el-ops-note",
     "el-ops-artifact", "el-ops-env", "el-ops-rollback",
   ],
+  /* ---------------- 行业试水 ---------------- */
+  journey: ["el-prod-stage", "el-prod-touch", "el-prod-emotion", "el-prod-persona"],
+  pipeline: [
+    "el-data-source", "el-data-pipe", "el-data-stream",
+    "el-ops-stage", "el-cylinder", "el-bpmn-arrow",
+  ],
+  floorplan: [
+    "el-build-wall", "el-build-window", "el-build-door",
+    "el-build-sofa", "el-build-bed", "el-build-table", "el-build-label",
+  ],
+  clinic: [
+    "el-med-patient", "el-med-dept",
+    "el-bpmn-task", "el-decision", "el-initial", "el-final", "el-bpmn-arrow",
+  ],
+  warehouseops: ["el-trans-zone", "el-trans-rack", "el-trans-cart", "el-trans-truck", "el-bpmn-arrow"],
 };
 
 export function componentSlugsOfTemplate(templateSlug: string): readonly string[] {

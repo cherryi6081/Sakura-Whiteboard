@@ -6,9 +6,20 @@
  * - 默认不成组，只有「多个图元拼成一个物件」的（人形、圆柱、双圈、网关、里程碑、阶段块、三段类框、实体表、ER 关系线、分支线）才用 `Pen.unit()`；
  * - 坐标以 (0,0) 为左上角，尺寸与所属模板保持一致，插入后视觉可直接拼回整图。
  */
-import { Pen, type Skeleton } from "./draw";
+import { Pen, type Pt, type Skeleton } from "./draw";
 import type { Palette } from "./spec";
 import type { TemplateCat } from "./templates";
+
+/** 四分之一圆弧（门扇轨迹）；角度用度，y 轴向下 */
+function quarterArc(cx: number, cy: number, r: number, from: number, to: number): Pt[] {
+  const steps = 6;
+  const points: Pt[] = [];
+  for (let i = 0; i <= steps; i += 1) {
+    const a = ((from + ((to - from) * i) / steps) * Math.PI) / 180;
+    points.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
+  }
+  return points;
+}
 
 export type Component = {
   slug: string;
@@ -975,6 +986,274 @@ export const COMPONENTS: Component[] = [
       d.unit(() => {
         d.arrow([[0, 16], [130, 16]], { dash: true, head: "arrow" });
         d.text(65, 4, "回滚", { size: 9.5, color: "muted" });
+      });
+      return d.els;
+    },
+  },
+
+  /* ======================================================================
+   * 行业试水（用户旅程 / 数据管道 / 户型 / 门诊 / 仓储）
+   * ==================================================================== */
+  {
+    slug: "el-prod-stage",
+    cat: "prod",
+    name: "阶段列",
+    build: (p) => {
+      const d = new Pen("sakura.prod.el-prod-stage", p);
+      d.box(0, 0, 126, 36, { fill: "wash", text: "阶段", size: 12 });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-prod-touch",
+    cat: "prod",
+    name: "触点卡",
+    build: (p) => {
+      const d = new Pen("sakura.prod.el-prod-touch", p);
+      d.box(0, 0, 112, 44, { round: true, text: "触点", size: 10.5 });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-prod-emotion",
+    cat: "prod",
+    name: "情绪曲线",
+    build: (p) => {
+      const d = new Pen("sakura.prod.el-prod-emotion", p);
+      const mood = [30, 14, 50, 22, 38];
+      d.line([[0, 45], [600, 45]], { dash: true, sw: 1, stroke: "faint" });
+      d.unit(() => {
+        const points = mood.map((y, i) => [i * 150, y] as [number, number]);
+        d.line(points, { stroke: "accent", sw: 2.5 });
+        points.forEach(([cx, cy]) => d.ellipse(cx - 5, cy - 5, 10, 10, { fill: "accent", stroke: "accent" }));
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-prod-persona",
+    cat: "prod",
+    name: "角色卡",
+    build: (p) => {
+      const d = new Pen("sakura.prod.el-prod-persona", p);
+      d.unit(() => {
+        d.box(0, 0, 150, 64, { round: true, fill: "head" });
+        d.ellipse(12, 16, 32, 32, { fill: "wash", stroke: "muted", sw: 1 });
+        d.text(56, 22, "林小满", { size: 11, align: "left" });
+        d.text(56, 42, "产品经理 · 重度用户", { size: 9, color: "muted", align: "left" });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-data-source",
+    cat: "data",
+    name: "数据源",
+    build: (p) => {
+      const d = new Pen("sakura.data.el-data-source", p);
+      d.box(0, 0, 96, 72, { round: true, fill: "head", text: "数据源\n业务库·日志", size: 10.5 });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-data-pipe",
+    cat: "data",
+    name: "管道箭头",
+    build: (p) => {
+      const d = new Pen("sakura.data.el-data-pipe", p);
+      d.arrow([[0, 0], [120, 0]], { head: "arrow" });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-data-stream",
+    cat: "data",
+    name: "实时流标注",
+    build: (p) => {
+      const d = new Pen("sakura.data.el-data-stream", p);
+      d.box(0, 0, 150, 32, { dash: true, sw: 1, stroke: "faint", text: "实时流 · 秒级", size: 10, color: "muted" });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-wall",
+    cat: "build",
+    name: "墙体",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-wall", p);
+      d.box(0, 0, 200, 10, { fill: "ink", stroke: "ink", sw: 1 });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-window",
+    cat: "build",
+    name: "窗",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-window", p);
+      d.unit(() => {
+        d.box(0, 0, 120, 16, { fill: "head", stroke: "muted", sw: 1 });
+        d.line([[0, 8], [120, 8]], { sw: 1, stroke: "muted" });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-door",
+    cat: "build",
+    name: "门弧",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-door", p);
+      const arc = quarterArc(0, 70, 70, -90, 0);
+      d.unit(() => {
+        d.line([[0, 70], arc[0]], { sw: 1.5 });
+        d.line(arc, { sw: 1 });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-sofa",
+    cat: "build",
+    name: "沙发",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-sofa", p);
+      d.unit(() => {
+        d.box(0, 0, 160, 48, { round: true, fill: "wash" });
+        d.line([[0, 12], [160, 12]], { sw: 1, stroke: "muted" });
+        d.line([[53, 12], [53, 48]], { sw: 1, stroke: "muted" });
+        d.line([[107, 12], [107, 48]], { sw: 1, stroke: "muted" });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-bed",
+    cat: "build",
+    name: "床",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-bed", p);
+      d.unit(() => {
+        d.box(0, 0, 120, 150, { fill: "head" });
+        d.box(12, 12, 96, 30, { fill: "wash", stroke: "muted", sw: 1 });
+        d.line([[0, 58], [120, 58]], { sw: 1, stroke: "muted" });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-table",
+    cat: "build",
+    name: "餐桌",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-table", p);
+      d.unit(() => {
+        d.box(20, 20, 80, 80, { round: true, fill: "head" });
+        d.box(46, 4, 28, 12, { fill: "wash", sw: 1 });
+        d.box(46, 104, 28, 12, { fill: "wash", sw: 1 });
+        d.box(4, 46, 12, 28, { fill: "wash", sw: 1 });
+        d.box(104, 46, 12, 28, { fill: "wash", sw: 1 });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-build-label",
+    cat: "build",
+    name: "房间标签",
+    build: (p) => {
+      const d = new Pen("sakura.build.el-build-label", p);
+      d.text(0, 12, "房间\n12.0 m²", { size: 10.5, color: "muted" });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-med-dept",
+    cat: "med",
+    name: "科室卡",
+    build: (p) => {
+      const d = new Pen("sakura.med.el-med-dept", p);
+      d.unit(() => {
+        d.box(0, 0, 126, 56, { round: true, fill: "head" });
+        d.ellipse(10, 18, 20, 20, { fill: "wash", stroke: "muted", sw: 1 });
+        d.line([[20, 23], [20, 33]], { sw: 1.5 });
+        d.line([[15, 28], [25, 28]], { sw: 1.5 });
+        d.text(76, 28, "科室", { size: 11 });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-med-patient",
+    cat: "med",
+    name: "患者角色",
+    build: (p) => {
+      const d = new Pen("sakura.med.el-med-patient", p);
+      d.unit(() => {
+        d.ellipse(53, 0, 20, 20);
+        d.line([[63, 20], [63, 44]]);
+        d.line([[48, 28], [78, 28]]);
+        d.line([[63, 44], [50, 66]]);
+        d.line([[63, 44], [76, 66]]);
+        d.text(63, 82, "患者", { size: 12 });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-trans-zone",
+    cat: "trans",
+    name: "库区",
+    build: (p) => {
+      const d = new Pen("sakura.trans.el-trans-zone", p);
+      d.unit(() => {
+        d.box(0, 0, 132, 160);
+        d.box(0, 0, 132, 30, { fill: "wash", text: "库区", size: 11 });
+        d.text(66, 96, "作业区", { size: 10, color: "muted" });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-trans-rack",
+    cat: "trans",
+    name: "货架",
+    build: (p) => {
+      const d = new Pen("sakura.trans.el-trans-rack", p);
+      d.unit(() => {
+        d.box(0, 0, 50, 32, { fill: "head", sw: 1 });
+        d.line([[0, 11], [50, 11]], { sw: 1 });
+        d.line([[0, 22], [50, 22]], { sw: 1 });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-trans-cart",
+    cat: "trans",
+    name: "拣货车",
+    build: (p) => {
+      const d = new Pen("sakura.trans.el-trans-cart", p);
+      d.unit(() => {
+        d.box(0, 10, 60, 40, { fill: "wash" });
+        d.ellipse(6, 46, 10, 10, { fill: "ink", stroke: "ink" });
+        d.ellipse(44, 46, 10, 10, { fill: "ink", stroke: "ink" });
+        d.line([[60, 18], [74, 6]], { sw: 2 });
+      });
+      return d.els;
+    },
+  },
+  {
+    slug: "el-trans-truck",
+    cat: "trans",
+    name: "货车",
+    build: (p) => {
+      const d = new Pen("sakura.trans.el-trans-truck", p);
+      d.unit(() => {
+        d.box(0, 10, 64, 36, { fill: "head" });
+        d.box(64, 18, 26, 28, { fill: "head" });
+        d.ellipse(12, 44, 14, 14, { fill: "ink", stroke: "ink" });
+        d.ellipse(62, 44, 14, 14, { fill: "ink", stroke: "ink" });
       });
       return d.els;
     },

@@ -8,8 +8,8 @@ describe("工程模板 → 元件 归属表", () => {
     expect(validateTemplateMap()).toEqual([]);
   });
 
-  it("13 张模板都有二级元件，且至少含一个元件", () => {
-    expect(TEMPLATES).toHaveLength(13);
+  it("已落地模板都有二级元件，且至少含一个元件", () => {
+    expect(TEMPLATES).toHaveLength(18);
     for (const template of TEMPLATES) {
       expect(componentSlugsOfTemplate(template.slug).length).toBeGreaterThan(0);
     }
@@ -18,12 +18,29 @@ describe("工程模板 → 元件 归属表", () => {
   it("共享元件在多个模板下都出现（判定菱形 / 参与者为例）", () => {
     const decision = TEMPLATES.filter((t) => componentSlugsOfTemplate(t.slug).includes("el-decision"));
     const actor = TEMPLATES.filter((t) => componentSlugsOfTemplate(t.slug).includes("el-actor"));
-    expect(decision.map((t) => t.slug).sort()).toEqual(["bpmn", "flow"]);
+    expect(decision.map((t) => t.slug).sort()).toEqual(["bpmn", "clinic", "flow"]);
     expect(actor.map((t) => t.slug).sort()).toEqual(["seq", "usecase"]);
   });
 
   it("反向查询返回模板中文名", () => {
-    expect(templateNamesOfComponent("el-decision").sort()).toEqual(["BPMN 简化", "流程图"].sort());
+    expect(templateNamesOfComponent("el-decision").sort()).toEqual(
+      ["BPMN 简化", "流程图", "门诊就诊流程"].sort(),
+    );
+  });
+
+  it("行业试水模板的归属表覆盖各自的新元件", () => {
+    expect(componentSlugsOfTemplate("journey")).toEqual(
+      expect.arrayContaining(["el-prod-stage", "el-prod-touch", "el-prod-emotion", "el-prod-persona"]),
+    );
+    expect(componentSlugsOfTemplate("pipeline")).toEqual(
+      expect.arrayContaining(["el-data-source", "el-data-pipe", "el-data-stream"]),
+    );
+    expect(componentSlugsOfTemplate("floorplan")).toEqual(
+      expect.arrayContaining(["el-build-wall", "el-build-window", "el-build-door", "el-build-bed"]),
+    );
+    expect(componentSlugsOfTemplate("warehouseops")).toEqual(
+      expect.arrayContaining(["el-trans-zone", "el-trans-rack", "el-trans-cart", "el-trans-truck"]),
+    );
   });
 
   it("每个元件都被至少一张模板引用（没有孤立的二级条目）", () => {

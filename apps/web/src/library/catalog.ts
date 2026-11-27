@@ -1,8 +1,9 @@
 /**
- * 素材库目录（唯一真源）：13 条整图模板 + 83 个可复用元件。
+ * 素材库目录（唯一真源）：整图模板 + 可复用元件。
  *
- * 侧栏显示顺序 = `CATALOG` 数组顺序（模板在前、元件在后，按 5 个类别分区）。
- * 条目 id 统一为 `sakura.<cat>.<slug>`，加上版本与主题后才是 library item id。
+ * `CATALOG` 数组顺序（模板在前、元件在后）是播种与兜底顺序；面板一级按
+ * `CAT_LABEL` 的行业分组展示。条目 id 统一为 `sakura.<cat>.<slug>`，
+ * 加上版本与主题后才是 library item id。
  */
 import type { Skeleton } from "./draw";
 import type { Palette } from "./spec";
@@ -32,7 +33,7 @@ export type CatalogEntry = {
 export type LibraryCategory = { id: string; label: string; prefixes?: string[] };
 
 export const LIBRARY_CATEGORIES: LibraryCategory[] = [
-  { id: "eng", label: "工程模板", prefixes: ["sakura."] },
+  { id: "eng", label: "模板", prefixes: ["sakura."] },
   { id: "mine", label: "我的素材" },
 ];
 
@@ -46,13 +47,29 @@ export function categoryOfItem(itemId: string): string {
   return hit?.id ?? "mine";
 }
 
+/** 行业分组名称；键顺序 = 面板一级分组顺序（前 5 个是首批工程类别） */
 export const CAT_LABEL: Record<TemplateCat, string> = {
   se: "软件工程",
   arch: "系统架构",
   flowx: "流程与体验",
   pm: "项目管理",
   ops: "工程运维",
+  prod: "产品与增长",
+  data: "数据与 AI",
+  build: "建筑与空间",
+  mfg: "机电与制造",
+  med: "医疗健康",
+  fin: "金融与商务",
+  org: "组织与运营",
+  edu: "教育与公共",
+  law: "法律与合规",
+  trans: "交通与物流",
+  hotel: "酒店餐饮",
+  agri: "农业",
 };
+
+/** 面板一级分组的展示顺序 */
+export const CAT_ORDER = Object.keys(CAT_LABEL) as TemplateCat[];
 
 export const CATALOG: CatalogEntry[] = [
   ...TEMPLATES.map<CatalogEntry>((template) => ({

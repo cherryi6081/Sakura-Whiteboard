@@ -14,7 +14,7 @@ export type LibraryItems = Parameters<typeof mergeLibraryItems>[0];
 export type LibraryItem = LibraryItems[number];
 
 /** 模板/元件内容版本：内容变更时 +1，配合 pruneStale 清理旧副本 */
-export const TEMPLATE_VERSION = 4;
+export const TEMPLATE_VERSION = 6;
 
 /** 自播种条目的 id 前缀，用于区分用户自建条目 */
 export const SEED_PREFIX = "sakura.";
