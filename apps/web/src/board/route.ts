@@ -16,6 +16,8 @@ export type BoardRoute =
   | { kind: "boards" }
   | { kind: "trash" }
   | { kind: "join"; token: string }
+  | { kind: "philosophy" }
+  | { kind: "usage" }
   | { kind: "index" };
 
 /** 与 `LIMITS.boardIdPattern` 保持一致：12 位 `[A-Za-z0-9_-]`。 */
@@ -64,6 +66,9 @@ export function parseBoardRoute(pathname: string, search = ""): BoardRoute {
   // 团队空间邀请链接：与文档里的 shiro.app/join/xxx 一致
   const joinMatch = JOIN_PATH.exec(pathname);
   if (joinMatch) return { kind: "join", token: joinMatch[1] };
+  // 说明页：产品理念 / 使用方式（纯静态内容，不做登录限制）
+  if (/^\/philosophy\/?$/.test(pathname)) return { kind: "philosophy" };
+  if (/^\/usage\/?$/.test(pathname)) return { kind: "usage" };
   // `/spike` 与历史入口 `/?board=xxx` 都进 M2 前置验证页（boardId 同样来自地址栏）
   if (/^\/spike\/?$/.test(pathname) || new URLSearchParams(search).has("board")) {
     return { kind: "spike" };

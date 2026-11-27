@@ -18,6 +18,8 @@ import { BoardsPage } from "./boards/BoardsPage";
 import { TrashPage } from "./boards/TrashPage";
 import { JoinSpacePage } from "./boards/JoinSpacePage";
 import { HomePage } from "./home/HomePage";
+import { PhilosophyPage } from "./info/PhilosophyPage";
+import { UsagePage } from "./info/UsagePage";
 import { SpikeApp } from "./spike/SpikeApp";
 import { ThemeClock } from "./theme/ThemeClock";
 import { purgeExpiredCache } from "./store/cacheDb";
@@ -50,6 +52,10 @@ createRoot(document.getElementById("root")!).render(
         </RequireLogin>
       ) : route.kind === "join" ? (
         <JoinSpacePage token={route.token} />
+      ) : route.kind === "philosophy" ? (
+        <PhilosophyPage />
+      ) : route.kind === "usage" ? (
+        <UsagePage />
       ) : route.kind === "spike" ? (
         <SpikeApp />
       ) : (
