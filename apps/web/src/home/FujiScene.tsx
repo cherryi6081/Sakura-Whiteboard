@@ -478,8 +478,8 @@ export function FujiScene({ period }: { period: Period }) {
    * 桌面端 WebGL 接管天空以外的绘画层后，SVG 里被替掉的部分用 CSS 隐藏，
    * 只保留樱花枝、鹤、小舟、雁群这些前景覆盖层。渲染模式在首次渲染前同步判定：
    * `data-render` 第一帧就是最终值，不会先画 SVG 再跳成 WebGL。
-   * 判定不通过（触摸主设备 / 物理像素宽度不足 / reduce / 省流 / 无 WebGL2）时首帧直接出 SVG。
-   * 断点看的是物理像素宽度，所以浏览器页面缩放（Ctrl +/−）不会把桌面改判成移动端。
+   * 判定不通过（触摸主设备 / reduce / 省流 / 无 WebGL2）时首帧直接出 SVG；
+   * 窗口宽窄不参与判定，桌面无论缩到多窄都保持 WebGL。
    */
   const [renderMode, setRenderMode] = useState<"svg" | "webgl">(decideRenderMode);
   /** WebGL 首帧画完的标志：用于把静态湖色衬底交接给 WebGL 水面 */
@@ -487,6 +487,34 @@ export function FujiScene({ period }: { period: Period }) {
   useEffect(() => {
     if (renderMode !== "webgl") setWebglReady(false);
   }, [renderMode]);
+
+  /**
+   * 模式随视口 / 设备能力变化**双向**重估，而不是只在挂载时算一次：
+   * - 缩放窗口：只影响排版，判定结果仍是 WebGL（宽度不参与）；
+   * - 指针能力（触摸/粗指针）、减少动态效果变化：svg ↔ webgl 两个方向都切；
+   * - 运行期 WebGL 失败退到 svg 后，下一次视口/能力变化会重新尝试挂载。
+   * 结果没变时 setState 会被 React 短路，不会重复初始化；真切换时 WebglScene
+   * 的挂载 effect 会 dispose 旧场景，避免泄漏。
+   */
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    let timer = 0;
+    const sync = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setRenderMode(decideRenderMode()), 150);
+    };
+    const pointer = window.matchMedia("(hover: none) and (pointer: coarse)");
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)");
+    window.addEventListener("resize", sync);
+    pointer.addEventListener("change", sync);
+    reduce.addEventListener("change", sync);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("resize", sync);
+      pointer.removeEventListener("change", sync);
+      reduce.removeEventListener("change", sync);
+    };
+  }, []);
 
   /**
    * 天空/湖面/雾的一盏钟。挂在这个 .wb-home__scene 上，变量只写这棵子树：

@@ -6,6 +6,7 @@ import type { AssetInfo } from "./assetApi";
 import { AssetApiError, fetchAssetAsDataUrl } from "./assetApi";
 import { isAllowedEmbedUrl } from "./embedPolicy";
 import { installExcalidrawZhFallback } from "./excalidrawZhFallback";
+import { installExcalidrawExternalLinks, PROJECT_REPO_URL } from "./excalidrawExternalLinks";
 import { createOpBatcher, createOpDeriver } from "../collab/deriveOps";
 import { restoreDefaultTemplates, useSeedLibrary } from "../library/useSeedLibrary";
 import { NativeLibraryTools } from "../library/NativeLibraryTools";
@@ -316,6 +317,9 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
   // 库自带 zh-CN 语言包未覆盖的新词条：整包切换后仍有少量英文回退，这里做兜底替换
   useEffect(() => installExcalidrawZhFallback(), []);
 
+  // 帮助弹窗里的「发现问题？提交反馈」由库写死指向官方仓库，这里改到本项目 issues
+  useEffect(() => installExcalidrawExternalLinks(), []);
+
   useEffect(() => {
     const flush = () => batcherRef.current.flushNow();
     window.addEventListener("pointerup", flush);
@@ -396,8 +400,19 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
           <MainMenu.DefaultItems.Help />
           <MainMenu.DefaultItems.ClearCanvas />
           <MainMenu.Separator />
-          <MainMenu.Group title="Excalidraw 链接">
-            <MainMenu.DefaultItems.Socials />
+          {/* 只保留本项目仓库入口；官方 X / Discord / 关注我们 没有对应渠道，直接不渲染 */}
+          <MainMenu.Group title="桜花白板链接">
+            <MainMenu.ItemLink
+              href={PROJECT_REPO_URL}
+              icon={
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M12 .5C5.73.5.75 5.48.75 11.75c0 4.99 3.24 9.22 7.74 10.71.57.1.78-.25.78-.55 0-.27-.01-1.17-.02-2.12-3.15.68-3.81-1.34-3.81-1.34-.51-1.3-1.26-1.65-1.26-1.65-1.03-.71.08-.69.08-.69 1.14.08 1.74 1.17 1.74 1.17 1.01 1.73 2.65 1.23 3.29.94.1-.73.4-1.23.72-1.51-2.52-.29-5.17-1.26-5.17-5.6 0-1.24.44-2.25 1.17-3.04-.12-.29-.51-1.45.11-3.02 0 0 .95-.3 3.11 1.16.9-.25 1.87-.38 2.83-.38.96 0 1.93.13 2.83.38 2.16-1.46 3.11-1.16 3.11-1.16.62 1.57.23 2.73.11 3.02.73.79 1.17 1.8 1.17 3.04 0 4.35-2.66 5.31-5.19 5.59.41.35.77 1.05.77 2.12 0 1.53-.01 2.76-.01 3.14 0 .3.2.66.79.55 4.5-1.5 7.73-5.72 7.73-10.71C23.25 5.48 18.27.5 12 .5z" />
+                </svg>
+              }
+              aria-label="GitHub"
+            >
+              GitHub
+            </MainMenu.ItemLink>
           </MainMenu.Group>
           <MainMenu.Separator />
           <MainMenu.DefaultItems.ToggleTheme />

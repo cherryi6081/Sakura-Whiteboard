@@ -105,8 +105,8 @@ export function HomePage() {
           <span>SakuraWhiteboard</span>
         </a>
         <nav className={`wb-home__links${menuOpen ? " is-open" : ""}`} aria-label="主导航">
-          <a href="#concept">产品理念</a>
-          <a href="#how-to">使用方式</a>
+          <a href="/philosophy">产品理念</a>
+          <a href="/usage">使用方式</a>
           <a href="/boards">我的白板</a>
           {account.status === "authed" ? (
             <div
@@ -183,15 +183,19 @@ export function HomePage() {
         </div>
 
         <section className="wb-home__hero" id="concept">
-          <h1>让想法，<em>一起发生。</em></h1>
-          <p className="wb-home__intro">一张为团队而生的白板。随手记录、自由发散，<br />让每一次灵感都能被看见、被接住。</p>
-          <div className="wb-home__actions">
-            <button className="wb-home__cta" type="button" onClick={() => void start()} disabled={busy}>
-              {busy ? (slow ? "还在连接…" : "正在准备…") : "开始一块新白板"}<span aria-hidden>↗</span>
-            </button>
-            <a className="wb-home__secondary" href="/boards">浏览我的白板 <span aria-hidden>→</span></a>
+          <div className="wb-home__copy">
+            <h1>让想法，<em>一起发生。</em></h1>
+            <p className="wb-home__intro">一张为团队而生的白板。随手记录、自由发散，<br />让每一次灵感都能被看见、被接住。</p>
+            <div className="wb-home__actions">
+              <div className="wb-home__action-row">
+                <button className="wb-home__cta" type="button" onClick={() => void start()} disabled={busy}>
+                  {busy ? (slow ? "还在连接…" : "正在准备…") : "开始一块新白板"}<span aria-hidden>↗</span>
+                </button>
+                <a className="wb-home__secondary" href="/boards">浏览我的白板 <span aria-hidden>→</span></a>
+              </div>
+              {error ? <p className="wb-home__error" role="alert">{error.message}</p> : null}
+            </div>
           </div>
-          {error ? <p className="wb-home__error" role="alert">{error.message}</p> : null}
         </section>
 
         <section className="wb-home__features" id="how-to" aria-label="产品特点">

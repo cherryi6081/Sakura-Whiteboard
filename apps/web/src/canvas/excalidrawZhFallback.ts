@@ -28,8 +28,6 @@ const ZH: Record<string, string> = {
   "Type or paste your link here": "在此输入或粘贴链接",
   "Go to target element": "跳转到目标图形",
   "Edit arrow": "编辑箭头",
-  "Follow us": "关注我们",
-  "Discord chat": "Discord 聊天",
   "Zoom to fit in viewport": "缩放至适合视口",
   "Zoom to fit selection": "缩放至适合选区",
   "Zoom to fit all elements": "缩放至适合全部图形",
