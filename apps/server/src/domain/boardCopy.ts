@@ -8,6 +8,7 @@ import {
   remapElementData,
   type ElementData,
 } from './boardCopyPlan.js';
+import { normalizeBoardTitle, uniqueBoardTitle } from './boardTitle.js';
 
 /**
  * 复制白板内容到调用者自己的空间（或指定的团队空间）。
@@ -63,7 +64,6 @@ export async function copyBoardContents(params: {
   title?: string;
 }): Promise<CopyBoardResult> {
   const { sourceBoardId, sourceTitle, userId, spaceId } = params;
-  const title = params.title?.trim() || defaultCopyTitle(sourceTitle);
   const newBoardId = nanoid(12);
 
   const { rows: sourceElements } = await pool.query<SourceElement>(
@@ -114,6 +114,17 @@ export async function copyBoardContents(params: {
     const client = await pool.connect();
     try {
       await client.query('begin');
+      // 同一 owner 的建板 / 复制 / 恢复 / 改名串行，避免自动后缀在并发下算重
+      await client.query('select pg_advisory_xact_lock(hashtext($1))', [`board-title:${userId}`]);
+      const { rows: takenRows } = await client.query<{ title: string }>(
+        'select title from boards where owner_id = $1 and deleted_at is null',
+        [userId],
+      );
+      const desiredTitle =
+        normalizeBoardTitle(params.title ?? '') || defaultCopyTitle(sourceTitle);
+      // 副本永远自动避让，不因为重名失败
+      const title = uniqueBoardTitle(desiredTitle, takenRows.map((row) => row.title));
+
       await client.query(
         `insert into boards (id, title, owner_id, owner_guest_id, share_mode, space_id)
          values ($1, $2, $3, null, 'private', $4)`,

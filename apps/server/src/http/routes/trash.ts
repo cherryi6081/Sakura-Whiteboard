@@ -229,9 +229,13 @@ trashRouter.post(
       const board = await loadTrashBoard(client, identity.userId, boardId, { forUpdate: true });
       if (!board) throw new AppError(404, 'NOT_FOUND', '回收站里没有这块白板');
 
+      const ownerId = board.owner_id ?? identity.userId;
+      // 与建板 / 复制 / 改名共用同一把 owner 标题锁，恢复时自动避让不并发撞名
+      await client.query('select pg_advisory_xact_lock(hashtext($1))', [`board-title:${ownerId}`]);
       const { rows: takenRows } = await client.query<{ title: string }>(
-        'select title from boards where space_id is not distinct from $1 and deleted_at is null and id <> $2',
-        [board.space_id, boardId],
+        `select title from boards
+          where owner_id = $1 and deleted_at is null and id <> $2`,
+        [ownerId, boardId],
       );
       const title = uniqueBoardTitle(
         board.title,

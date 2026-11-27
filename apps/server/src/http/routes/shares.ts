@@ -63,7 +63,12 @@ const createShareSchema = z.object({
   capabilities: capabilitiesSchema.optional(),
   /** 可选访问密码；`null` / 缺省表示不需要 */
   password: z.string().min(SHARE_PASSWORD_MIN).max(SHARE_PASSWORD_MAX).nullable().optional(),
+  /** 备注名：便于在列表与撤销确认里识别（M5-3.1）；留空为 null */
+  label: z.string().trim().max(60).nullable().optional(),
 });
+
+/** 短码指纹：取 token 哈希前 4 位十六进制，仅用于人工核对，不回推 token。 */
+const shortCodeOf = (tokenHash: string): string => tokenHash.slice(0, 4).toLowerCase();
 
 type AccessibleBoard = { id: string };
 
@@ -86,7 +91,8 @@ sharesRouter.post(
   '/boards/:id/share-links',
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
-    const { permission, expiresInDays, capabilities: requestedCaps, password } = createShareSchema.parse(req.body ?? {});
+    const { permission, expiresInDays, capabilities: requestedCaps, password, label: rawLabel } =
+      createShareSchema.parse(req.body ?? {});
     await requireOwner(req, boardId);
 
     const capabilities = normalizeCapabilities(requestedCaps ?? capabilitiesForPermission(permission));
@@ -98,12 +104,13 @@ sharesRouter.post(
     const days = expiresInDays === undefined ? DEFAULT_EXPIRES_DAYS : expiresInDays;
     const expiresAt = days === null ? null : new Date(Date.now() + days * 24 * 60 * 60 * 1000);
     const passwordHash = password ? await hashPassword(password) : null;
+    const label = rawLabel?.trim() ? rawLabel.trim() : null;
     const storedPermission = permissionOfCapabilities(capabilities);
 
     const { rows } = await pool.query<{ id: string; created_at: Date }>(
       `insert into share_links
-         (board_id, token_hash, permission, capabilities, password_hash, created_by, created_by_guest_id, expires_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8)
+         (board_id, token_hash, permission, capabilities, password_hash, label, created_by, created_by_guest_id, expires_at)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
        returning id, created_at`,
       [
         boardId,
@@ -111,6 +118,7 @@ sharesRouter.post(
         storedPermission,
         capabilities,
         passwordHash,
+        label,
         identity.userId,
         identity.userId ? null : identity.guestId,
         expiresAt,
@@ -134,6 +142,8 @@ sharesRouter.post(
       permission: storedPermission,
       capabilities,
       hasPassword: Boolean(passwordHash),
+      label,
+      shortCode: shortCodeOf(tokenHash),
       /** 唯一一次返回明文 token；之后所有接口只给 id */
       token,
       /**
@@ -149,9 +159,11 @@ sharesRouter.post(
 
 type ShareRow = {
   id: string;
+  token_hash: string;
   permission: SharePermission;
   capabilities: string[] | null;
   has_password: boolean;
+  label: string | null;
   expires_at: Date | null;
   revoked_at: Date | null;
   use_count: number;
@@ -170,7 +182,7 @@ sharesRouter.get(
     await requireOwner(req, boardId);
 
     const { rows } = await pool.query<ShareRow>(
-      `select id, permission, capabilities, (password_hash is not null) as has_password,
+      `select id, token_hash, permission, capabilities, (password_hash is not null) as has_password, label,
               expires_at, revoked_at, use_count, last_used_at, last_used_ip, last_used_ua,
               created_at, created_by, created_by_guest_id
          from share_links
@@ -192,6 +204,10 @@ sharesRouter.get(
           capabilities:
             normalizeCapabilities(row.capabilities ?? []) ?? capabilitiesForPermission(row.permission),
           hasPassword: row.has_password,
+          /** 备注名；旧链接可能为 null，前端用 shortCode 兜底 */
+          label: row.label,
+          /** 短码指纹：口头/截图核对用，4 位十六进制，不泄露 token */
+          shortCode: shortCodeOf(row.token_hash),
           expiresAt: row.expires_at ? row.expires_at.toISOString() : null,
           revokedAt: row.revoked_at ? row.revoked_at.toISOString() : null,
           useCount: row.use_count,
@@ -217,11 +233,16 @@ const patchShareSchema = z
     capabilities: capabilitiesSchema.optional(),
     /** undefined = 不改；null = 清除密码；字符串 = 设置新密码 */
     password: z.string().min(SHARE_PASSWORD_MIN).max(SHARE_PASSWORD_MAX).nullable().optional(),
+    /** 备注名：undefined = 不改；null / 空串 = 清除 */
+    label: z.string().trim().max(60).nullable().optional(),
   })
   .refine(
     (value) =>
-      value.permission !== undefined || value.capabilities !== undefined || value.password !== undefined,
-    { message: '至少修改一项：permission / capabilities / password' },
+      value.permission !== undefined ||
+      value.capabilities !== undefined ||
+      value.password !== undefined ||
+      value.label !== undefined,
+    { message: '至少修改一项：permission / capabilities / password / label' },
   );
 
 /**
@@ -243,8 +264,9 @@ sharesRouter.patch(
       permission: SharePermission;
       capabilities: string[] | null;
       password_hash: string | null;
+      label: string | null;
     }>(
-      `select token_hash, permission, capabilities, password_hash
+      `select token_hash, permission, capabilities, password_hash, label
          from share_links
         where id = $1 and board_id = $2 and revoked_at is null`,
       [linkId, boardId],
@@ -269,17 +291,24 @@ sharesRouter.patch(
           ? null
           : await hashPassword(body.password);
     const passwordChanged = body.password !== undefined;
+    const label =
+      body.label === undefined ? current.label : body.label?.trim() ? body.label.trim() : null;
 
     await pool.query(
       `update share_links
-          set permission = $3, capabilities = $4, password_hash = $5
+          set permission = $3, capabilities = $4, password_hash = $5, label = $6
         where id = $1 and board_id = $2`,
-      [linkId, boardId, permission, capabilities, passwordHash],
+      [linkId, boardId, permission, capabilities, passwordHash, label],
     );
 
-    await invalidateShareCache(current.token_hash);
-    if (passwordChanged) await revokeShareSessionsForLink(linkId);
-    kickShareLinkSockets(boardId, linkId, 'changed');
+    // 只改备注名不应影响在线会话；只有权限位 / 密码变化才需要清缓存并踢线。
+    const authChanged =
+      body.permission !== undefined || body.capabilities !== undefined || body.password !== undefined;
+    if (authChanged) {
+      await invalidateShareCache(current.token_hash);
+      if (passwordChanged) await revokeShareSessionsForLink(linkId);
+      kickShareLinkSockets(boardId, linkId, 'changed');
+    }
 
     res.json({
       id: linkId,
@@ -287,6 +316,8 @@ sharesRouter.patch(
       permission,
       capabilities,
       hasPassword: Boolean(passwordHash),
+      label,
+      shortCode: shortCodeOf(current.token_hash),
     });
   }),
 );

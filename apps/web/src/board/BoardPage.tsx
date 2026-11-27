@@ -8,6 +8,7 @@ import { EditorToolRail } from "../canvas/EditorToolRail";
 import type { CollabSnapshot } from "../collab/BoardCollab";
 import { GuestBadge, SaveToAccountBanner } from "../auth/GuestBadge";
 import { ClaimDialog } from "../auth/ClaimDialog";
+import { PublicBoardSaveDialog } from "./PublicBoardSaveDialog";
 import { migrateGuestLocalData } from "../auth/claimLocalData";
 import {
   clearClaimIntentFromBoard,
@@ -15,6 +16,13 @@ import {
   markClaimIntentFromBoard,
   markClaimIntentPrompted,
 } from "../auth/claimIntent";
+import {
+  ensurePublicBoardOpen,
+  markPublicSaveAsked,
+  markPublicSaveLogin,
+  settlePublicSaveLogin,
+  shouldOfferPublicSave,
+} from "../auth/publicBoardSave";
 import {
   GUEST_OWNER,
   ownerTag,
@@ -54,11 +62,20 @@ import {
 } from "./accessRequestApi";
 import { createBoardStore, type BoardStore, type BoardStoreSnapshot } from "./createBoardStore";
 import { loadBoardScene, type BoardScene } from "./loadScene";
+import { measureVisibleCanvas, sceneBounds, useFitViewportOnResize } from "./fitViewport";
 import { exportBoard } from "./exportBoard";
 import type { ExportFormat } from "./exportPlan";
 import { resolveBackHref } from "./backTarget";
 import { buildCursorLabels } from "./cursorLabels";
 import { useImageUpload } from "./useImageUpload";
+
+/** 右侧属性列宽度（与 CSS 的 --wb-inspector-w 保持一致） */
+const INSPECTOR_WIDTH = 272;
+/** 库的移动端断点（MQ_MAX_WIDTH_PORTRAIT / MQ_MAX_HEIGHT_LANDSCAPE / MQ_MAX_WIDTH_LANDSCAPE）：
+ *  编辑区 <730，或高度 <500 且宽度 <1000 时，库切到 excalidraw--mobile，属性面板整块不渲染 */
+const EXCALIDRAW_MOBILE_WIDTH = 730;
+const EXCALIDRAW_MOBILE_HEIGHT = 500;
+const EXCALIDRAW_MOBILE_LANDSCAPE_WIDTH = 1000;
 
 type SceneElementSummary = {
   id: string;
@@ -274,6 +291,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
     };
   }, [api]);
 
+  // 容器尺寸变化 / 素材库或属性面板开合后，把内容重新 fit 回可视区（空画布、交互中自动跳过）
+
   // 本地滚轮平移/缩放时，远端光标位置也要按新视口重算（它们可能静止不动）
   useEffect(() => {
     if (!api) return;
@@ -299,33 +318,10 @@ export function BoardPage({ boardId }: { boardId: string }) {
   useEffect(() => {
     if (!api) return;
     const centerToContent = () => {
-      const canvas = document.querySelector<HTMLCanvasElement>(
-        "canvas.excalidraw__canvas.interactive",
-      );
-      const elements = api.getSceneElements().filter((element) => !element.isDeleted);
-      if (!canvas || elements.length === 0) return;
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) return;
-
-      // 素材库侧栏悬浮在画布右侧：真实可视区要把它扣掉
-      const sidebarRect = document
-        .querySelector(".excalidraw .sidebar")
-        ?.getBoundingClientRect();
-      const visibleRight =
-        sidebarRect && sidebarRect.width > 0
-          ? Math.min(rect.right, sidebarRect.left)
-          : rect.right;
-
-      let minX = Infinity;
-      let minY = Infinity;
-      let maxX = -Infinity;
-      let maxY = -Infinity;
-      for (const element of elements) {
-        minX = Math.min(minX, element.x);
-        minY = Math.min(minY, element.y);
-        maxX = Math.max(maxX, element.x + element.width);
-        maxY = Math.max(maxY, element.y + element.height);
-      }
+      const rect = measureVisibleCanvas();
+      const bounds = sceneBounds(api.getSceneElements());
+      if (!rect || !bounds) return;
+      const { minX, minY, maxX, maxY } = bounds;
 
       // 与库一致：client = (scene + scroll) * zoom + offset
       const appState = api.getAppState();
@@ -333,9 +329,9 @@ export function BoardPage({ boardId }: { boardId: string }) {
       api.updateScene({
         appState: {
           scrollX:
-            ((rect.left + visibleRight) / 2 - appState.offsetLeft) / scale - (minX + maxX) / 2,
+            (rect.left + rect.width / 2 - appState.offsetLeft) / scale - (minX + maxX) / 2,
           scrollY:
-            ((rect.top + rect.bottom) / 2 - appState.offsetTop) / scale - (minY + maxY) / 2,
+            (rect.top + rect.height / 2 - appState.offsetTop) / scale - (minY + maxY) / 2,
         },
       });
     };
@@ -603,6 +599,27 @@ export function BoardPage({ boardId }: { boardId: string }) {
   /** 当前空间：团队空间从 `?from=/boards?space=…` 带入；否则按个人空间查询 */
   const cloudSpaceId = useMemo(readSpaceQuery, []);
 
+  // 库在编辑区低于移动端断点时会整块不渲染属性面板；此时整个属性槽（含关闭键）一起收掉，
+  // 避免出现「面板被遮挡、只剩一个孤立关闭键」的状态。
+  const inspectorUnavailable =
+    canvasBox.width > 0 &&
+    (canvasBox.width < EXCALIDRAW_MOBILE_WIDTH ||
+      (canvasBox.height < EXCALIDRAW_MOBILE_HEIGHT &&
+        canvasBox.width < EXCALIDRAW_MOBILE_LANDSCAPE_WIDTH));
+  const inspectorVisible = !readonly && !inspectorCollapsed && !inspectorUnavailable;
+
+  // 停靠会把编辑区压到库的移动端断点以下，属性面板随之整块不渲染；
+  // 窄屏改走「全宽画布 + 面板浮层」，阈值按库的同一个断点反推。
+  const narrowInspector =
+    inspectorVisible &&
+    (canvasBox.width - INSPECTOR_WIDTH < EXCALIDRAW_MOBILE_WIDTH ||
+      (canvasBox.height < EXCALIDRAW_MOBILE_HEIGHT &&
+        canvasBox.width - INSPECTOR_WIDTH < EXCALIDRAW_MOBILE_LANDSCAPE_WIDTH));
+
+  // 容器尺寸变化 / 属性面板开合 / 窄屏浮层切换后，把内容重新 fit 回可视区（空画布、交互中自动跳过）。
+  // 素材库不进 layoutKey：按约定「盖住就让它盖住」，开关素材库不触发任何 zoom 变化。
+  useFitViewportOnResize(api, canvasAreaRef, `${inspectorVisible}|${narrowInspector}`);
+
   const pickerRef = useRef<HTMLInputElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -613,13 +630,52 @@ export function BoardPage({ boardId }: { boardId: string }) {
   }, []);
 
   /**
+   * 公共临时板「本次打开」：每次重新进入都换一个 openId；登录回跳沿用同一个。
+   * 登录前画布非空才算一次待保存；空画布不问。
+   */
+  const isPublicBoard = boardId === PUBLIC_BOARD_ID;
+  const [publicOpenReady, setPublicOpenReady] = useState(!isPublicBoard);
+  const [publicSavePending, setPublicSavePending] = useState(false);
+  const [publicSaveOpen, setPublicSaveOpen] = useState(false);
+
+  useEffect(() => {
+    if (!isPublicBoard) {
+      setPublicOpenReady(true);
+      return;
+    }
+    const opened = ensurePublicBoardOpen(boardId);
+    setPublicSavePending(opened.pending);
+    setPublicOpenReady(true);
+  }, [boardId, isPublicBoard]);
+
+  useEffect(() => {
+    if (!isPublicBoard || !publicOpenReady || !publicSavePending) return;
+    if (storeState?.authenticated !== true) return;
+    if (shouldOfferPublicSave(boardId)) {
+      markPublicSaveAsked(boardId);
+      setPublicSaveOpen(true);
+      return;
+    }
+    // 发起登录时画布还是空的：本次不问，但也不锁定这次打开。
+    settlePublicSaveLogin(boardId);
+  }, [isPublicBoard, publicOpenReady, publicSavePending, storeState?.authenticated, boardId]);
+
+  const beginBoardLogin = () => {
+    markClaimIntentFromBoard();
+    if (isPublicBoard) markPublicSaveLogin(boardId, (scene?.elements.length ?? 0) > 0);
+  };
+
+  /**
    * OAuth 登录回调落到白板页：没有经过 AuthFlow，所以在这里补一次认领入口。
    * 只认「白板页发起」且密码登录弹窗还没消费过的意图；首页 OAuth 没有标记，不弹。
+   * 公共板有待保存的当前板时让位给「保存当前板」，避免两个弹窗连弹。
    */
   const [claimPreview, setClaimPreview] = useState<ClaimPreview | null>(null);
   const claimIntentCheckedRef = useRef(false);
   useEffect(() => {
     if (claimIntentCheckedRef.current) return;
+    if (!publicOpenReady) return;
+    if (isPublicBoard && publicSavePending) return;
     if (!storeState?.authenticated) return;
     if (!hasUnpromptedClaimIntent()) return;
     claimIntentCheckedRef.current = true;
@@ -632,7 +688,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
       }
       if (res.ok) clearClaimIntentFromBoard();
     })();
-  }, [storeState?.authenticated]);
+  }, [storeState?.authenticated, publicOpenReady, isPublicBoard, publicSavePending]);
 
   useEffect(
     () => () => {
@@ -1415,7 +1471,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
             className="wb-user-chip"
             data-testid="header-login"
             href={loginHref}
-            onClick={() => markClaimIntentFromBoard()}
+            onClick={beginBoardLogin}
           >
             <UserMark />
             <span className="wb-caption">登录</span>
@@ -1676,7 +1732,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
       {isGuest && !readonly && !bannerDismissed ? (
         <SaveToAccountBanner
           onLogin={() => {
-            markClaimIntentFromBoard();
+            beginBoardLogin();
             window.location.href = loginHref;
           }}
           onDismiss={dismissBanner}
@@ -1700,9 +1756,9 @@ export function BoardPage({ boardId }: { boardId: string }) {
         }}
       >
         <div
-          className={`wb-canvas${!readonly && !inspectorCollapsed ? " wb-canvas--docked" : ""}${
-            !readonly && inspectorCollapsed ? " wb-canvas--inspector-collapsed" : ""
-          }`}
+          className={`wb-canvas${
+            inspectorVisible ? (narrowInspector ? " wb-canvas--narrow" : " wb-canvas--docked") : ""
+          }${!readonly && (inspectorCollapsed || inspectorUnavailable) ? " wb-canvas--inspector-collapsed" : ""}`}
           style={{ height: "100%" }}
         >
           <BoardCanvas
@@ -1746,7 +1802,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
 
         {/* 属性面板右上角关闭键：与素材库关闭键同形（见 pages.css 的 .wb-inspector-close）。
             只在面板列可见时渲染；收起后重新打开走主菜单「属性面板」或点选画布元素。 */}
-        {!readonly && !inspectorCollapsed ? (
+        {inspectorVisible ? (
           <button
             type="button"
             className="wb-inspector-close"
@@ -1770,7 +1826,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
 
         {/* 右侧属性槽：库面板只在选中元素时挂载，未选中时由外壳补空态，避免 272 列空着。
             文本编辑期间选中集为空但库面板正在显示文字属性，不能被空态盖住。 */}
-        {!readonly && !inspectorCollapsed && uiState.selected === 0 && !uiState.editing ? (
+        {inspectorVisible && uiState.selected === 0 && !uiState.editing ? (
           <aside className="wb-board__inspector-empty wb-island" data-testid="inspector-empty" data-prevent-outside-click="true">
             <div className="wb-board__inspector-empty-title">样式</div>
             <div className="wb-board__inspector-empty-sub">未选中元素</div>
@@ -1971,7 +2027,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         />
       ) : null}
 
-      {claimPreview ? (
+      {claimPreview && !publicSaveOpen ? (
         <ClaimDialog
           preview={claimPreview}
           onClose={() => setClaimPreview(null)}
@@ -1982,6 +2038,17 @@ export function BoardPage({ boardId }: { boardId: string }) {
             void migrateGuestLocalData(result.userId, result.boards.map((board) => board.id)).finally(() => {
               notify(`已转入 ${result.transferred} 块临时板`);
             });
+          }}
+        />
+      ) : null}
+
+      {publicSaveOpen ? (
+        <PublicBoardSaveDialog
+          boardId={boardId}
+          onClose={() => setPublicSaveOpen(false)}
+          onSaved={(result) => {
+            setPublicSaveOpen(false);
+            notify(`已保存到「${result.title}」`);
           }}
         />
       ) : null}

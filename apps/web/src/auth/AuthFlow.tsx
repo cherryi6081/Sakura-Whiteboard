@@ -8,6 +8,7 @@ import {
   clearClaimIntentFromBoard,
   markClaimIntentPrompted,
 } from "./claimIntent";
+import { clearPendingPublicSave, hasPendingPublicSave } from "./publicBoardSave";
 
 /**
  * 登录/注册完整流程（M5，开发文档 §8.6.3）：
@@ -44,11 +45,20 @@ export function AuthFlow({
   // 非白板来源的登录（首页 / 列表页 / 直接打开 /login）主动清掉上一次的残留意图，
   // 避免首页登录后 /boards 又冒出认领横幅。
   useEffect(() => {
-    if (!shouldOfferClaimAfterAuth(from)) clearClaimIntentFromBoard();
+    if (!shouldOfferClaimAfterAuth(from)) {
+      clearClaimIntentFromBoard();
+      clearPendingPublicSave();
+    }
   }, [from]);
 
   const afterAuth = async () => {
     if (!shouldOfferClaimAfterAuth(from)) {
+      gotoNext();
+      return;
+    }
+    // 公共板「保存当前这块板」优先：本次登录不再弹历史认领弹窗，避免连弹两个；
+    // 认领意图保留，之后进 /boards 仍会以横幅出现。
+    if (hasPendingPublicSave()) {
       gotoNext();
       return;
     }

@@ -15,6 +15,7 @@ import { ORDER_STEP, materializeRanks, rankBetween } from '../../domain/boardOrd
 import { ensurePersonalSpace, resolveSpaceRole } from '../../domain/spaceAccess.js';
 import { ensurePublicBoard } from '../../domain/publicBoard.js';
 import { latestSnapshot } from '../../domain/boardSnapshots.js';
+import { boardTitleKey, normalizeBoardTitle, uniqueBoardTitle } from '../../domain/boardTitle.js';
 
 /**
  * 白板 REST（M5-1）。
@@ -34,10 +35,16 @@ const handle =
     fn(req, res).catch(next);
   };
 
+/** PostgreSQL 唯一约束冲突（并发同名时由索引兜底）。 */
+function isUniqueViolation(err: unknown): boolean {
+  return typeof err === 'object' && err !== null && (err as { code?: string }).code === '23505';
+}
+
 const spaceIdSchema = z.string().regex(/^sp_[A-Za-z0-9_-]{10,32}$/);
 
 const createBoardSchema = z.object({
-  title: z.string().trim().min(1).max(LIMITS.boardTitleMax).optional(),
+  /** 原样接收，统一在下面规范化；空白标题回落「未命名白板」 */
+  title: z.string().max(1000).optional(),
   /** 建到哪个空间；缺省为个人空间（匿名请求忽略此字段） */
   spaceId: spaceIdSchema.optional(),
 });
@@ -77,7 +84,8 @@ const pinSchema = z.object({ pinned: z.boolean() });
 const archiveSchema = z.object({ archived: z.boolean() });
 
 const renameSchema = z.object({
-  title: z.string().trim().min(1).max(LIMITS.boardTitleMax),
+  /** 原样接收，便于把空 / 全空白转成明确的 TITLE_EMPTY */
+  title: z.string().max(1000),
 });
 
 /** `POST /api/boards` —— 登录用户建板；无会话返回公共临时板（不再按游客建新板）。 */
@@ -86,7 +94,12 @@ boardsRouter.post(
   handle(async (req, res) => {
     const { title, spaceId } = createBoardSchema.parse(req.body ?? {});
     const identity = identityOf(req);
-    const boardTitle = title ?? '未命名白板';
+    const normalizedTitle = normalizeBoardTitle(title ?? '');
+    if (normalizedTitle.length > LIMITS.boardTitleMax) {
+      throw new AppError(400, 'TITLE_TOO_LONG', `白板名称最多 ${LIMITS.boardTitleMax} 个字符`);
+    }
+    const explicitTitle = normalizedTitle.length > 0;
+    const desiredTitle = explicitTitle ? normalizedTitle : '未命名白板';
 
     let ownerId: string | null = null;
     let targetSpaceId: string | null = null;
@@ -122,9 +135,11 @@ boardsRouter.post(
     const client = await pool.connect();
     try {
       await client.query('begin');
-      // 同一 owner 的创建串行：避免并发请求基于同一份旧计数各自淘汰一块
+      // 同一 owner 的建板串行：避免并发请求基于同一份旧计数各自淘汰一块
       const lockKey = `board-create:user:${ownerId}:${targetSpaceId}`;
       await client.query('select pg_advisory_xact_lock(hashtext($1))', [lockKey]);
+      // 标题唯一与自动后缀也串行：同一 owner 并发建同名板时只有一条能落库
+      await client.query('select pg_advisory_xact_lock(hashtext($1))', [`board-title:${ownerId}`]);
 
       // 与空间退出/解散串行：锁住空间与成员行，避免在空间刚被解散后又插进一块
       // 无归属空间的板（解散事务会等待这里提交，然后把这块新板一起迁走）。
@@ -137,6 +152,23 @@ boardsRouter.post(
           [spaceId, identity.userId],
         );
         if (!liveRows[0]) throw new AppError(404, 'NOT_FOUND', 'space not found');
+      }
+
+      const { rows: takenRows } = await client.query<{ title: string }>(
+        'select title from boards where owner_id = $1 and deleted_at is null',
+        [ownerId],
+      );
+      const taken = takenRows.map((row) => row.title);
+      let boardTitle: string;
+      if (explicitTitle) {
+        // 用户明确输入的名字撞名：明确拒绝，不静默改名
+        if (taken.some((existing) => boardTitleKey(existing) === boardTitleKey(desiredTitle))) {
+          throw new AppError(409, 'BOARD_TITLE_TAKEN', `已有同名白板「${desiredTitle}」，请换一个名字`);
+        }
+        boardTitle = desiredTitle;
+      } else {
+        // 默认名 / 空白标题：自动追加（2）（3），不因为重名失败
+        boardTitle = uniqueBoardTitle(desiredTitle, taken);
       }
 
       const { rows } = await client.query<{ id: string; title: string; created_at: Date }>(
@@ -158,6 +190,9 @@ boardsRouter.post(
       });
     } catch (err) {
       await client.query('rollback').catch(() => undefined);
+      if (isUniqueViolation(err)) {
+        throw new AppError(409, 'BOARD_TITLE_TAKEN', `已有同名白板「${desiredTitle}」，请换一个名字`);
+      }
       throw err;
     } finally {
       client.release();
@@ -267,17 +302,50 @@ boardsRouter.patch(
   handle(async (req, res) => {
     const boardId = boardIdSchema.parse(req.params.id);
     const { title } = renameSchema.parse(req.body ?? {});
+    const normalized = normalizeBoardTitle(title);
+    if (!normalized) throw new AppError(400, 'TITLE_EMPTY', '白板名称不能为空');
+    if (normalized.length > LIMITS.boardTitleMax) {
+      throw new AppError(400, 'TITLE_TOO_LONG', `白板名称最多 ${LIMITS.boardTitleMax} 个字符`);
+    }
     const access = await resolveBoardAccess(boardId, identityOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     if (access.role === 'viewer') throw new AppError(403, 'FORBIDDEN', '只读成员不能重命名');
 
-    const { rows } = await pool.query<{ id: string; title: string }>(
-      `update boards set title = $2 where id = $1 returning id, title`,
-      [boardId, title],
-    );
-    const row = rows[0];
-    if (!row) throw new AppError(404, 'NOT_FOUND', 'board not found');
-    res.json({ id: row.id, title: row.title });
+    const client = await pool.connect();
+    try {
+      await client.query('begin');
+      if (access.board.owner_id) {
+        // 和建板 / 复制 / 恢复共用的 owner 标题锁：并发改名 + 自动命名不互相踩
+        await client.query('select pg_advisory_xact_lock(hashtext($1))', [`board-title:${access.board.owner_id}`]);
+        const { rows: conflict } = await client.query(
+          `select 1 from boards
+            where owner_id = $1 and deleted_at is null and id <> $2
+              and lower(btrim(regexp_replace(title, '\\s+', ' ', 'g'))) = lower($3)
+            limit 1`,
+          [access.board.owner_id, boardId, normalized],
+        );
+        if (conflict[0]) {
+          throw new AppError(409, 'BOARD_TITLE_TAKEN', `已有同名白板「${normalized}」，请换一个名称`);
+        }
+      }
+
+      const { rows } = await client.query<{ id: string; title: string }>(
+        `update boards set title = $2 where id = $1 returning id, title`,
+        [boardId, normalized],
+      );
+      const row = rows[0];
+      if (!row) throw new AppError(404, 'NOT_FOUND', 'board not found');
+      await client.query('commit');
+      res.json({ id: row.id, title: row.title });
+    } catch (err) {
+      await client.query('rollback').catch(() => undefined);
+      if (isUniqueViolation(err)) {
+        throw new AppError(409, 'BOARD_TITLE_TAKEN', `已有同名白板「${normalized}」，请换一个名称`);
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
   }),
 );
 

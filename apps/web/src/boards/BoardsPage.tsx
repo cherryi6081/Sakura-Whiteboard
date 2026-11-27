@@ -8,7 +8,10 @@ import { fetchClaimPreview, fetchMe, logout, type AuthUser, type ClaimPreview } 
 import { AccountSettingsDialog, oauthBindErrorMessage } from "../auth/AccountSettingsDialog";
 import { ClaimDialog } from "../auth/ClaimDialog";
 import { migrateGuestLocalData } from "../auth/claimLocalData";
-import { clearClaimIntentFromBoard, hasClaimIntentFromBoard } from "../auth/claimIntent";
+import { clearClaimIntentFromBoard, hasClaimIntentFromBoard, markClaimIntentFromBoard } from "../auth/claimIntent";
+import { markPublicSaveAsked, markPublicSaveFromList, shouldOfferPublicSave } from "../auth/publicBoardSave";
+import { PublicBoardSaveDialog } from "../board/PublicBoardSaveDialog";
+import { fetchSnapshot } from "../collab/boardApi";
 import { SaveToAccountBanner } from "../auth/GuestBadge";
 import {
   batchPinBoards,
@@ -149,6 +152,31 @@ type TrashConfirm = {
 
 const CLAIM_DISMISSED_KEY = "wb:boardsClaimDismissed";
 const SAVE_BANNER_KEY = "wb:saveBannerDismissed";
+/**
+ * 游客态列表页的登录入口按「白板页来源」处理：带 `from=board` 并落认领意图，
+ * 登录成功后才会弹认领提示。首页入口保持不带来源。
+ */
+const BOARD_ORIGIN_LOGIN_HREF = "/login?next=%2Fboards&from=board";
+
+/** 列表页不在公共板文档内，先看一眼公共板快照，决定登录后要不要问「保存当前公共板」。 */
+async function publicBoardHasContent(): Promise<boolean> {
+  try {
+    const res = await Promise.race([
+      fetchSnapshot(PUBLIC_BOARD_ID),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
+    ]);
+    return Boolean(res && res.ok && res.data.elements.length > 0);
+  } catch {
+    return false;
+  }
+}
+
+async function startBoardOriginLogin(): Promise<void> {
+  markClaimIntentFromBoard();
+  const hasContent = await publicBoardHasContent();
+  markPublicSaveFromList(PUBLIC_BOARD_ID, hasContent);
+  window.location.href = BOARD_ORIGIN_LOGIN_HREF;
+}
 
 /**
  * 游客视图只有一张卡：所有人共用的公共临时板。
@@ -198,6 +226,7 @@ export function BoardsPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 顶栏账号胶囊打开的账号设置弹窗；完整 user 用于回填邮箱/颜色与资料更新 */
   const [meUser, setMeUser] = useState<AuthUser | null>(null);
+  const [publicSaveOpen, setPublicSaveOpen] = useState(false);
   /** 与 me 同步的登录方式，账号弹窗用它决定显示「绑定」还是「解绑」 */
   const [meMethods, setMeMethods] = useState<string[]>([]);
   /** GitHub 绑定回调带回的提示；打开账号弹窗时展示一次 */
@@ -416,6 +445,15 @@ export function BoardsPage() {
       "",
       `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
     );
+  }, [meUser]);
+
+  // 从游客态列表页登录、且公共板有内容：优先问「保存当前公共板」，
+  // 历史认领横幅在弹窗关闭后再露出。
+  useEffect(() => {
+    if (!meUser) return;
+    if (!shouldOfferPublicSave(PUBLIC_BOARD_ID)) return;
+    markPublicSaveAsked(PUBLIC_BOARD_ID);
+    setPublicSaveOpen(true);
   }, [meUser]);
 
   // 搜索输入防抖 250ms：trim 后比较，只敲空格不会触发请求
@@ -1793,7 +1831,7 @@ export function BoardsPage() {
     const result = await renameBoard(edit.id, title);
     if (!result.ok) {
       applyBoardTitle(edit.id, edit.original);
-      setToast("改名没成功，已恢复原名");
+      setToast(result.message ?? (result.code === "BOARD_TITLE_TAKEN" ? "已有同名白板，请换一个名称" : "改名没成功，已恢复原名"));
       return;
     }
     applyBoardTitle(edit.id, result.data.title);
@@ -1964,14 +2002,22 @@ export function BoardsPage() {
           </button>
         ) : null}
         {isGuest ? (
-          <a className="wb-link" href="/login?next=%2Fboards" data-testid="boards-login">
+          <a
+            className="wb-link"
+            href={BOARD_ORIGIN_LOGIN_HREF}
+            onClick={(event) => {
+              event.preventDefault();
+              void startBoardOriginLogin();
+            }}
+            data-testid="boards-login"
+          >
             登录 / 注册
           </a>
         ) : null}
       </div>
 
       {isGuest && guestBannerVisible ? (
-        <SaveToAccountBanner onLogin={() => (window.location.href = "/login?next=%2Fboards")} onDismiss={dismissGuestBanner} />
+        <SaveToAccountBanner onLogin={startBoardOriginLogin} onDismiss={dismissGuestBanner} />
       ) : null}
 
       <div className="wb-container wb-container--boards">
@@ -2146,7 +2192,7 @@ export function BoardsPage() {
           </div>
         ) : null}
 
-        {claimBarVisible && preview && preview.count > 0 ? (
+        {claimBarVisible && preview && preview.count > 0 && !publicSaveOpen ? (
           <div className="wb-banner wb-banner--info wb-boards__banner" role="status" data-testid="claim-banner">
             <span>
               {preview.count} 块历史临时板，要转入当前账号吗？不转入的话，它们不会出现在任何列表里。
@@ -2246,7 +2292,7 @@ export function BoardsPage() {
                     : "新建一块，立刻开始画。"
               }
               onNew={() => void start()}
-              onLogin={isGuest ? () => (window.location.href = "/login?next=%2Fboards") : undefined}
+              onLogin={isGuest ? startBoardOriginLogin : undefined}
             />
           )
         ) : null}
@@ -2584,6 +2630,18 @@ export function BoardsPage() {
               setToast(`已转入 ${result.transferred} 块临时板`);
               void load();
             });
+          }}
+        />
+      ) : null}
+
+      {publicSaveOpen ? (
+        <PublicBoardSaveDialog
+          boardId={PUBLIC_BOARD_ID}
+          onClose={() => setPublicSaveOpen(false)}
+          onSaved={(result) => {
+            setPublicSaveOpen(false);
+            setToast(`已保存到「${result.title}」`);
+            void load();
           }}
         />
       ) : null}
