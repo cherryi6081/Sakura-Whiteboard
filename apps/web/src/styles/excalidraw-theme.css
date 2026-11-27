@@ -238,16 +238,34 @@
 /* 库里给首尾按钮留了单边 14 圆角，这里统一抹平成完整胶囊 */
 .wb-canvas .excalidraw .zoom-actions .zoom-out-button,
 .wb-canvas .excalidraw .zoom-actions .zoom-in-button,
-.wb-canvas .excalidraw .zoom-actions .reset-zoom-button,
-.wb-canvas .excalidraw .undo-redo-buttons .undo-button-container button,
-.wb-canvas .excalidraw .undo-redo-buttons .redo-button-container button {
+.wb-canvas .excalidraw .zoom-actions .reset-zoom-button {
   border: 0 !important;
   border-radius: var(--radius-pill) !important;
 }
 
+/*
+ * 撤销 / 恢复：悬停底色各自取外缘半圆、内侧直角。
+ * 上面通用的 `padding: 0 12px !important` 是给缩放里带文字的那颗按钮留的，
+ * 套到纯图标按钮上会把内容盒压成 8px 宽——悬停底色因此变成一根 8×32 的窄胶囊，
+ * 既不是半圆也贴不到岛边。这里把内边距归零，图标底恢复 32×32，
+ * 外缘两角各 16px（= 32 高的一半）拼成真正的半圆，相邻的内侧两角保持 0。
+ */
+.wb-canvas .excalidraw .undo-redo-buttons button {
+  padding: 0 !important;
+}
+
+.wb-canvas .excalidraw .undo-redo-buttons .undo-button-container button,
+.wb-canvas .excalidraw .undo-redo-buttons .undo-button-container .ToolIcon__icon {
+  border-radius: 16px 0 0 16px !important;
+}
+
+.wb-canvas .excalidraw .undo-redo-buttons .redo-button-container button,
+.wb-canvas .excalidraw .undo-redo-buttons .redo-button-container .ToolIcon__icon {
+  border-radius: 0 16px 16px 0 !important;
+}
+
 /* 图标层自带 14 圆角且填满按钮，悬停底色要跟着变成胶囊 */
-.wb-canvas .excalidraw .zoom-actions .zoom-button .ToolIcon__icon,
-.wb-canvas .excalidraw .undo-redo-buttons button .ToolIcon__icon {
+.wb-canvas .excalidraw .zoom-actions .zoom-button .ToolIcon__icon {
   border-radius: var(--radius-pill) !important;
 }
 
@@ -326,11 +344,14 @@
 .wb-canvas--docked .excalidraw .App-menu__left {
   left: calc(100% + 16px) !important;
   right: auto !important;
-  top: 0 !important;
-  height: 100% !important;
-  max-height: 100% !important;
+  /* 包含块是内缩 16px 的 FixedSideContainer：上下各拉出 16 才能贴满画布区（44..876） */
+  top: -16px !important;
+  bottom: -16px !important;
+  height: auto !important;
+  max-height: none !important;
   width: var(--wb-inspector-w) !important;
-  padding: 14px 16px 16px;
+  /* 顶部留出 48px 标题带：右上角关闭键（32px）独占这一行，正文从 48px 之后开始，不再被压住 */
+  padding: 48px 16px 16px;
   border: 0;
   border-left: 1px solid var(--island-border);
   border-radius: 0;
@@ -346,6 +367,82 @@
    库与面板左右相邻、互不遮挡，C′ 停靠与画布宽度计算都不变。 */
 .wb-canvas--docked .excalidraw:has(.sidebar--docked) .App-menu__left {
   left: calc(100% + 16px + var(--right-sidebar-width, 302px)) !important;
+}
+
+/* 窄屏（视口 < 1072 左右）：属性面板不再占列，改为覆盖在画布右缘的浮层。
+   原因：停靠会把 .excalidraw 收窄到 730 以下，库判定为移动端（excalidraw--mobile），
+   属性面板整块不渲染，选中元素时右侧只剩空白。窄屏保持画布全宽，库才会留在桌面布局；
+   面板遮住的区域由 BoardPage 的 measureVisibleCanvas 从可视区里扣掉。 */
+.wb-canvas--narrow .excalidraw {
+  --wb-inspector-w: 272px;
+  position: relative;
+  width: 100%;
+  overflow: visible;
+}
+
+.wb-canvas--narrow .excalidraw .layer-ui__wrapper,
+.wb-canvas--narrow .excalidraw .FixedSideContainer,
+.wb-canvas--narrow .excalidraw .App-menu,
+.wb-canvas--narrow .excalidraw .App-menu_top,
+.wb-canvas--narrow .excalidraw .App-menu_top__left,
+.wb-canvas--narrow .excalidraw .selected-shape-actions {
+  overflow: visible !important;
+}
+
+.wb-canvas--narrow .excalidraw .App-menu__left {
+  left: auto !important;
+  /* 容器右缘还带 16px UI 内缩，用 -16 把面板顶到视口右缘，和全窗口停靠齐平 */
+  right: -16px !important;
+  top: -16px !important;
+  bottom: -16px !important;
+  height: auto !important;
+  max-height: none !important;
+  width: var(--wb-inspector-w) !important;
+  padding: 48px 16px 16px;
+  /* 与全窗口停靠一致：贴右缘、只有左侧接缝线，不加圆角与投影 */
+  border: 0 !important;
+  border-left: 1px solid var(--island-border) !important;
+  border-radius: 0 !important;
+  background: var(--surface-raised);
+  box-shadow: none !important;
+}
+
+/* 素材库停靠时与全窗口保持一致：面板仍贴视口右缘，素材库整体左移让到它左侧。
+   面板的 right 相对被库收窄的容器，用 -302 抵消收窄（base 规则用 -302-16 抵消间隙）。 */
+.wb-canvas--narrow .excalidraw:has(.sidebar--docked) .App-menu__left {
+  left: auto !important;
+  right: calc(-1 * (var(--right-sidebar-width, 302px) + 16px)) !important;
+}
+
+.wb-canvas--narrow .excalidraw:has(.sidebar--docked) .sidebar--docked {
+  right: var(--wb-inspector-w, 272px) !important;
+}
+.wb-canvas--narrow .excalidraw .App-toolbar,
+.wb-canvas--narrow .excalidraw .HintViewer {
+  display: none;
+}
+
+/*
+ * 移动端右侧杂项工具条（素材库 / 锁定 / 抓手）：库的默认样式把容器只留左侧 14px 圆角、
+ * 贴住视口右缘并 overflow:hidden，同时强制内部 ToolIcon 的图标底为 0 圆角。
+ * 抓手（平移）激活时，32×32 的粉色选中底是个直角方块，左下角正好落在容器的
+ * 14px 白色圆角上，被切掉一块（截图里那块"被白色吃掉"的角）。
+ * 这里把图标底恢复成 14px 圆角，并取消容器裁切：图标盒比容器内缩 1px，
+ * 圆角后的粉色块完整落在白色容器里，四角都可见，也不会溢出到画布。
+ */
+.wb-canvas .excalidraw .mobile-misc-tools-container {
+  overflow: visible;
+}
+
+.wb-canvas .excalidraw .mobile-misc-tools-container .ToolIcon__icon {
+  border-radius: var(--border-radius-lg);
+}
+
+/* 关闭键跟面板走：窄屏面板右缘在 16px 处（不是画布右缘），再让库停靠时一起左移，
+   避免面板被盖住/移走后只剩一个孤立的关闭键浮在右上角。 */
+.wb-board__canvas:has(.wb-canvas--narrow) .wb-inspector-close {
+  /* 窄屏面板已贴视口右缘，关闭键与全窗口一样内缩 8 */
+  right: 8px;
 }
 
 /* 顶部横条工具条由自研竖条取代；它下方的英文操作提示随横条一起收掉。
@@ -691,23 +788,25 @@
   --color-surface-lowest: #1c2438;
   --color-surface-low: #232d45;
   --color-surface-mid: #2a3654;
-  --color-surface-high: #232d45;
+  --color-surface-high: #2f3b5c;
   --color-surface-primary-container: #4a3f54;
   --color-on-surface: #eef2fb;
   --color-muted: #bfc9de;
   --color-muted-darker: #eef2fb;
   --color-muted-darkest: #ffffff;
-  --color-disabled: #66718a;
+  /* 禁用态要在深底上仍读得清：对比面板底 5.3:1、对比控件底 4.7:1（原 #66718a 只有 3.2:1） */
+  --color-disabled: #8b98b3;
 
-  --color-border-outline: #66718a;
-  --color-border-outline-variant: #2b3552;
-  --default-border-color: #2b3552;
-  --dialog-border-color: #2b3552;
+  --color-border-outline: #8491ac;
+  --color-border-outline-variant: #3a4767;
+  /* 控件描边：原 #2b3552 在面板底上只有 1.3:1，几乎看不见；抬到 3.3:1 */
+  --default-border-color: #6b7ba5;
+  --dialog-border-color: #6b7ba5;
 
   --input-bg-color: #0e1422;
-  --input-border-color: #66718a;
+  --input-border-color: #6b7ba5;
   --input-hover-bg-color: #232d45;
-  --input-label-color: #93a0ba;
+  --input-label-color: #a9b8d4;
 
   --popup-bg-color: #1c2438;
   --popup-secondary-bg-color: #232d45;
@@ -728,9 +827,9 @@
   --color-selection: #d39ab1;
   --select-highlight-color: #4a3f54;
 
-  /* 属性面板的滑杆与数值：浅色默认轨道是 #e9e9e9，在深底上过亮 */
-  --color-slider-track: #2b3552;
-  --color-slider-thumb: #d39ab1;
+  /* 属性面板的滑杆与数值：轨道原来和面板底几乎同色（1.3:1），现在 3.3:1；滑块 3.4:1 */
+  --color-slider-track: #6b7ba5;
+  --color-slider-thumb: #f7e2ec;
   --text-primary-color: #eef2fb;
   --color-on-surface-hover: #ffffff;
 }
@@ -750,6 +849,84 @@
    on-primary-container 的深纸字是配亮玫瑰实底用的，在这里会掉到 2:1） */
 :root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label.active {
   color: #f5dbe6;
+}
+
+/* ---- 夜间属性面板配色（对比度实测见交付说明） ----
+   背景 #1c2438 / 控件底 #232d45 / 描边 #6b7ba5 / 主文 #eef2fb /
+   次级 #a9b8d4 / 弱化 #bfc9de / 禁用 #8b98b3 / 选中 #4a3f54+描边 #b79aae / 悬停 #2f3b5c */
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] h3 {
+  color: #a9b8d4;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] legend {
+  color: #eef2fb;
+}
+
+/* 控件描边：分段按钮抬到 3:1 以上，深底上才看得出边界。
+   色板本体（含带 properties-trigger 的当前色块）不能设 background——库用
+   background-color: var(--swatch-color) 上色，覆盖成控件底会把描边/背景的所有色块
+   涂成同色（白色块与透明棋盘格也一起消失）。 */
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label {
+  background: #232d45;
+  border-color: #6b7ba5;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .color-picker__button,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .properties-trigger {
+  border-color: #6b7ba5;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label:hover {
+  background: #2f3b5c;
+  border-color: #8491ac;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label.active {
+  background: #4a3f54;
+  border-color: #b79aae;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label.active:hover {
+  background: #553f5c;
+}
+
+/* 禁用态不再叠透明度（会把 5.3:1 再压到 2:1），直接落到可读的灰蓝 */
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] button:disabled,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] label:has(> input:disabled) {
+  color: #8b98b3;
+  opacity: 1;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] button:disabled svg {
+  stroke: #8b98b3;
+}
+
+/* 操作 / 图层图标：库把浅色主题的 #3a2e33 直接写进了 svg，深底上只有 1.08:1，
+   统一改成主文色（10.68:1）；按钮边界用内阴影补齐 3.78:1，不改变 32px 尺寸。 */
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .ToolIcon_type_button,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .zIndexButton {
+  color: #eef2fb;
+  box-shadow: inset 0 0 0 1px #8491ac;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .ToolIcon_type_button svg,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .zIndexButton svg,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .ToolIcon_type_button svg * {
+  color: #eef2fb !important;
+  stroke: currentColor !important;
+}
+
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .ToolIcon_type_button:disabled svg,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .zIndexButton:disabled svg {
+  color: #8b98b3 !important;
+  stroke: currentColor !important;
+}
+
+/* 选中段图标原来继承到面板底色 #1c2438（1.57:1），改成选中态前景 #f7e2ec（8:1） */
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label.active svg,
+:root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .buttonList label.active svg * {
+  color: #f7e2ec !important;
+  stroke: currentColor !important;
 }
 
 /* 视觉收边 A：只圆白画布这一侧的左上/左下角，右缘留给属性面板的接缝；
@@ -779,9 +956,9 @@
   color: #1c2438;
 }
 
-/* 属性面板分组标题：原值 #6b5a61 在深底上只有 2.6:1，夜间提亮到弱文档 */
+/* 属性面板分组标题：原值 #6b5a61 在深底上只有 2.6:1，夜间提亮到 #b9c6de（8.97:1） */
 :root[data-theme="night"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] .panelColumn h3 {
-  color: #93a0ba;
+  color: #b9c6de;
 }
 
 /* 附图工具条的汉堡键（Excalidraw 主菜单触发器）与竖条同属一组工具岛：
@@ -859,31 +1036,47 @@
   background: #232d45;
 }
 
-/* 下拉菜单容器（主菜单弹出）：夜间按 .wb-island 同口径换色，尺寸/圆角/展开方向不变。 */
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-container {
+/*
+ * 下拉菜单容器（主菜单 / 库「…」共用）：白纸底 + 1px 描边定义边界。
+ * 描边用 box-shadow 的 0 0 0 1px 画，不占布局尺寸、不动圆角；
+ * 描边色取 --line-strong（#a08d95，对白纸 3.1:1），配合原有投影把面板从画布上分层。
+ */
+.wb-canvas .excalidraw .dropdown-menu-container {
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-2);
+}
+
+/*
+ * 菜单深色档：应用夜间，或库自带的「深色模式」（.excalidraw.theme--dark）。
+ * 后者是独立的第二套主题开关：它把岛底换成 #232329，但本文件的变量覆写仍给白天的
+ * 深字 #3a2e33，实测菜单项只有 1.2:1——这就是「夜间菜单看不清」的来源。
+ * 这里把下拉（容器/项/图标/快捷键/分组标题/选中态/分隔线）整体绑到同一套深色值，
+ * 两种入口下都是深底浅字；白天 + 库浅色不受影响。
+ */
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-container {
   background: #1c2438;
-  border-color: #2b3552;
-  box-shadow: 0 8px 24px rgba(8, 12, 24, 0.45);
+  /* 深底描边：比岛底亮两档（#66718a 对 #1c2438 约 3.2:1），外投影压暗 */
+  box-shadow: 0 0 0 1px #66718a, 0 8px 24px rgba(8, 12, 24, 0.45);
   color: #eef2fb;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item {
   color: #eef2fb;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item:hover {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item:hover {
   background: #232d45;
   color: #eef2fb;
 }
 
-/* 「属性面板」勾选项：白天是玫瑰水洗底，夜间必须压成深玫瑰水洗，
-   否则会从白底画布子树继承到 #f4e3e9 的浅底配浅字。 */
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item--selected {
+/* 「属性面板」勾选项：白天是玫瑰水洗底，深色下必须压成深玫瑰水洗，
+   否则会从白底画布子树继承到 #f4e3e9 的浅底。 */
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item--selected {
   background: #433a50;
   color: #eef2fb;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item--selected .dropdown-menu-item__icon {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item--selected .dropdown-menu-item__icon {
   color: #e8c3d2;
 }
 
@@ -893,23 +1086,23 @@
   background: #232d45;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item__icon {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item__icon {
   color: #bfc9de;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item:hover .dropdown-menu-item__icon {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item:hover .dropdown-menu-item__icon {
   color: #eef2fb;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item__shortcut {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item__shortcut {
   color: #93a0ba;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-group-title {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-group-title {
   color: #bfc9de;
 }
 
-:root[data-theme="night"] .wb-canvas .excalidraw .dropdown-menu-item-separator {
+:is(:root[data-theme="night"] .wb-canvas .excalidraw, .wb-canvas .excalidraw.theme--dark) .dropdown-menu-item-separator {
   background: #2b3552;
 }
 
