@@ -2,62 +2,32 @@ import { exportToSvg, getCommonBounds } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { deleteBoardThumb, readAllBoardThumbs, readBoardThumb, writeBoardThumb } from "../store/cacheDb";
 import {
+  THUMB_ASPECT,
   THUMB_MAX_EDGE,
   THUMB_MIME,
   THUMB_QUALITY,
+  centeredThumbFrame,
   liveElements,
   shouldCapture,
   thumbSignature,
 } from "./thumbPolicy";
 
 /**
- * 缩略图取景：无限画布没有固定画板范围，用**进入白板时的可视区域**当取景框，
- * 再按卡片的 16:10 居中扩一圈（可见区域永远完整落在框内）。
- * 这样内容少时不会被放大、内容只占一角时也能看出它在画布里的位置和留白；
- * 所有板都用默认视口（scroll 0 / zoom 1），构图保持一致。
+ * 缩略图取景：无限画布没有固定画板范围，所以以**内容包围盒**为中心取景，
+ * 四周留统一白边，再按卡片的 16:10 补齐。
+ *
+ * 早先版本用「进入白板时的视口」当取景框，用户进板时平移到哪、内容就偏到哪，
+ * 内容超出视口还会被裁掉；现在与 scroll/zoom 完全解耦，同一块板无论怎么浏览，
+ * 拍出来都是内容居中、边距一致的构图。
  */
-const THUMB_RATIO = 16 / 10;
 const THUMB_WIDTH = THUMB_MAX_EDGE;
-const THUMB_HEIGHT = Math.round(THUMB_MAX_EDGE / THUMB_RATIO);
-
-type ThumbFrame = { x: number; y: number; width: number; height: number };
-
-/** 每块板只在本次会话里定一次取景框，之后编辑重拍沿用同一个构图 */
-const thumbFrames = new Map<string, ThumbFrame>();
-
-function frameFromViewport(api: ExcalidrawImperativeAPI): ThumbFrame | null {
-  const state = api.getAppState();
-  const zoom = state.zoom?.value || 1;
-  let width = state.width / zoom;
-  let height = state.height / zoom;
-  if (!(width > 0) || !(height > 0)) return null;
-  let x = -state.scrollX;
-  let y = -state.scrollY;
-  if (width / height > THUMB_RATIO) {
-    const next = width / THUMB_RATIO;
-    y -= (next - height) / 2;
-    height = next;
-  } else if (width / height < THUMB_RATIO) {
-    const next = height * THUMB_RATIO;
-    x -= (next - width) / 2;
-    width = next;
-  }
-  return { x, y, width, height };
-}
-
-function thumbFrameFor(api: ExcalidrawImperativeAPI, boardId: string): ThumbFrame | null {
-  const cached = thumbFrames.get(boardId);
-  if (cached) return cached;
-  const frame = frameFromViewport(api);
-  if (frame) thumbFrames.set(boardId, frame);
-  return frame;
-}
+const THUMB_HEIGHT = Math.round(THUMB_MAX_EDGE / THUMB_ASPECT);
 
 /**
  * 首帧快照链路（前端 IndexedDB `wb-cache` / `thumbs` store）。
  *
  * 写入时机：画布 API 就绪、缓存/快照元素已灌入之后，等字体与两帧渲染完成，
- * 再在空闲回调里导出。此时看到的就是"进板第一眼"的画面。
+ * 再在空闲回调里导出。此时元素已完整落到画布，取景只看内容包围盒。
  *
  * 跳过条件：同一块板已有快照且内容指纹一致 → 直接返回，反复进出不重拍。
  * 失败回退：导出/写盘任何一步失败都只打日志，卡片继续用线稿占位，不影响画布。
@@ -71,9 +41,6 @@ export function scheduleThumbCapture(
   boardId: string,
   options: { fast?: boolean } = {},
 ): void {
-  // 尽量在进板这一刻就把视口定下来，后续的编辑重拍不再跟随用户平移/缩放
-  const frameKey = `${owner}:${boardId}`;
-  thumbFrameFor(api, frameKey);
   const run = () => {
     void (async () => {
       try {
@@ -146,14 +113,16 @@ async function captureBoardThumbNow(
     const previous = await readBoardThumb(owner, boardId).catch(() => null);
     if (!shouldCapture(previous, signature)) return;
 
-    const frame = thumbFrameFor(api, frameKey);
+    const live = liveElements(elements);
+    // 取景框只由当前内容包围盒决定，与用户此刻的 scroll/zoom 无关
+    const [minX = 0, minY = 0, maxX = 0, maxY = 0] = getCommonBounds(live);
+    const frame = centeredThumbFrame(minX, minY, maxX, maxY);
     if (!frame) return;
 
-    const live = liveElements(elements) as never;
-    // 导出 SVG 后把 viewBox 换成画布取景框：元素保持场景坐标，
+    // 导出 SVG 后把 viewBox 换成内容居中的取景框：元素保持场景坐标，
     // 框外的部分自然被裁掉，框内的留白和相对位置原样保留。
     const svg = await exportToSvg({
-      elements: live,
+      elements: live as never,
       files: api.getFiles(),
       appState: {
         ...api.getAppState(),
@@ -166,7 +135,6 @@ async function captureBoardThumbNow(
     // exportToSvg 把元素整体平移到内容包围盒原点（offset = -min + padding，padding 传 0），
     // 所以它的 viewBox 永远是 `0 0 内容宽 内容高`，不能直接当场景坐标用。
     // 取景框是场景坐标，换 viewBox 时要减掉这个平移量，否则画面会整体偏到左上角。
-    const [minX = 0, minY = 0] = getCommonBounds(live);
     svg.setAttribute("viewBox", `${frame.x - minX} ${frame.y - minY} ${frame.width} ${frame.height}`);
     svg.setAttribute("width", `${THUMB_WIDTH}`);
     svg.setAttribute("height", `${THUMB_HEIGHT}`);

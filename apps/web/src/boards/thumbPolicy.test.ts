@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  THUMB_ASPECT,
   THUMB_MAX_EDGE,
   THUMB_MIME,
+  THUMB_PADDING_RATIO,
   THUMB_QUALITY,
+  centeredThumbFrame,
   liveElements,
   shouldCapture,
   thumbSignature,
@@ -27,6 +30,70 @@ describe('thumbSignature', () => {
       { id: 'b', version: 2, updated: 12 },
     ];
     expect(thumbSignature(elements)).toBe(thumbSignature(elements));
+  });
+
+  it('指纹带取景版本号：历史快照会判定不一致并重拍', () => {
+    expect(thumbSignature([{ id: 'a', version: 1, updated: 100 }])).not.toBe('1:1:100');
+  });
+});
+
+describe('centeredThumbFrame', () => {
+  const content = { minX: 100, minY: 40, maxX: 500, maxY: 240 };
+  const margin = (frame: NonNullable<ReturnType<typeof centeredThumbFrame>>) => ({
+    left: content.minX - frame.x,
+    right: frame.x + frame.width - content.maxX,
+    top: content.minY - frame.y,
+    bottom: frame.y + frame.height - content.maxY,
+  });
+
+  it('内容中心与取景框中心重合', () => {
+    const frame = centeredThumbFrame(content.minX, content.minY, content.maxX, content.maxY);
+    expect(frame).not.toBeNull();
+    expect(frame!.x + frame!.width / 2).toBeCloseTo((content.minX + content.maxX) / 2);
+    expect(frame!.y + frame!.height / 2).toBeCloseTo((content.minY + content.maxY) / 2);
+  });
+
+  it('输出比例固定 16:10，四周留白不小于统一边距', () => {
+    const frame = centeredThumbFrame(content.minX, content.minY, content.maxX, content.maxY)!;
+    expect(frame.width / frame.height).toBeCloseTo(THUMB_ASPECT);
+    const padding = Math.max(content.maxX - content.minX, content.maxY - content.minY) * THUMB_PADDING_RATIO;
+    const gaps = margin(frame);
+    expect(gaps.left).toBeGreaterThanOrEqual(padding - 1e-9);
+    expect(gaps.right).toBeGreaterThanOrEqual(padding - 1e-9);
+    expect(gaps.top).toBeGreaterThanOrEqual(padding - 1e-9);
+    expect(gaps.bottom).toBeGreaterThanOrEqual(padding - 1e-9);
+    // 补齐轴两侧留白相等；紧边正好等于 padding
+    expect(gaps.left).toBeCloseTo(gaps.right);
+    expect(gaps.top).toBeCloseTo(gaps.bottom);
+    expect(gaps.left).toBeCloseTo(padding);
+  });
+
+  it('竖长内容同样居中，边距落在左右补齐轴', () => {
+    const frame = centeredThumbFrame(0, 0, 100, 600)!;
+    expect(frame.width / frame.height).toBeCloseTo(THUMB_ASPECT);
+    expect(frame.x + frame.width / 2).toBeCloseTo(50);
+    expect(frame.y + frame.height / 2).toBeCloseTo(300);
+    expect(0 - frame.y).toBeCloseTo(frame.y + frame.height - 600);
+  });
+
+  it('换 1:1 / 16:9 比例只影响留白，不影响居中', () => {
+    for (const aspect of [1, 16 / 9]) {
+      const frame = centeredThumbFrame(content.minX, content.minY, content.maxX, content.maxY, aspect)!;
+      expect(frame.width / frame.height).toBeCloseTo(aspect);
+      expect(frame.x + frame.width / 2).toBeCloseTo((content.minX + content.maxX) / 2);
+      expect(frame.y + frame.height / 2).toBeCloseTo((content.minY + content.maxY) / 2);
+      const gaps = margin(frame);
+      expect(gaps.left).toBeGreaterThan(0);
+      expect(gaps.right).toBeGreaterThan(0);
+      expect(gaps.top).toBeGreaterThan(0);
+      expect(gaps.bottom).toBeGreaterThan(0);
+    }
+  });
+
+  it('退化内容返回 null', () => {
+    expect(centeredThumbFrame(10, 10, 10, 10)).toBeNull();
+    expect(centeredThumbFrame(10, 10, 5, 20)).toBeNull();
+    expect(centeredThumbFrame(Number.NaN, 0, 10, 10)).toBeNull();
   });
 });
 
