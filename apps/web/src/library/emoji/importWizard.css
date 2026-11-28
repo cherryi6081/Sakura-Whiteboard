@@ -1,0 +1,696 @@
+/* 本地导入四步向导：780px 弹窗，独立于侧栏，浅色/夜间共用 token。 */
+
+body.wb-imp-open {
+  overflow: hidden;
+}
+
+.wb-imp-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--neutral-950) 54%, transparent);
+  backdrop-filter: blur(3px);
+}
+
+.wb-imp-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(780px, 100%);
+  max-height: min(88vh, 760px);
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 16px;
+  background: var(--surface-raised);
+  box-shadow:
+    0 24px 60px color-mix(in srgb, var(--neutral-950) 26%, transparent),
+    0 2px 8px color-mix(in srgb, var(--neutral-950) 8%, transparent);
+}
+
+.wb-imp-head {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  padding: 16px 20px 13px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.wb-imp-eyebrow {
+  color: var(--rose-700);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+.wb-imp-head h3 {
+  margin: 3px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.wb-imp-steps {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  padding-top: 5px;
+}
+
+.wb-imp-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink-faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.wb-imp-step i {
+  width: 16px;
+  height: 16px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--surface-raised);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-style: normal;
+}
+
+.wb-imp-step.is-on {
+  color: var(--rose-800);
+  font-weight: 600;
+}
+
+.wb-imp-step.is-on i {
+  border-color: var(--rose-600);
+  background: var(--rose-600);
+  color: #ffffff;
+}
+
+.wb-imp-step.is-done i {
+  border-color: var(--rose-200);
+  background: var(--rose-100);
+  color: var(--rose-800);
+}
+
+.wb-imp-close {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: 4px;
+  padding: 0 0 2px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-faint);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wb-imp-close:hover {
+  background: var(--surface-sunken);
+  color: var(--ink-strong);
+}
+
+.wb-imp-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 18px;
+}
+
+.wb-imp-path {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-sunken);
+}
+
+.wb-imp-path svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: var(--ink-muted);
+  stroke-width: 1.6;
+  stroke-linejoin: round;
+}
+
+.wb-imp-path span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-strong);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-imp-path b {
+  flex: none;
+  margin-left: auto;
+  color: var(--ink-faint);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.wb-imp-path button {
+  flex: none;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.wb-imp-path button:hover {
+  border-color: var(--rose-400);
+  color: var(--rose-700);
+}
+
+.wb-imp-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 10px 1px 12px;
+  color: var(--ink-faint);
+  font-size: 10.5px;
+  line-height: 1.65;
+}
+
+.wb-imp-hint .dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: var(--rose-400);
+}
+
+.wb-imp-drop {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 34px 18px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 13px;
+  background: var(--surface-sunken);
+  color: var(--ink-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.wb-imp-drop:hover {
+  border-color: var(--rose-400);
+  background: color-mix(in srgb, var(--rose-600) 5%, var(--surface-sunken));
+}
+
+.wb-imp-drop svg {
+  width: 26px;
+  height: 26px;
+  margin-bottom: 4px;
+  fill: none;
+  stroke: var(--rose-500);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.wb-imp-drop b {
+  color: var(--ink-strong);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.wb-imp-drop span {
+  font-size: 10.5px;
+}
+
+.wb-imp-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wb-imp-group {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  cursor: pointer;
+}
+
+.wb-imp-group:hover {
+  border-color: var(--line-strong);
+}
+
+.wb-imp-group.is-on {
+  border-color: color-mix(in srgb, var(--rose-400) 60%, var(--line-soft));
+  background: color-mix(in srgb, var(--rose-600) 4%, var(--surface-raised));
+}
+
+.wb-imp-cb {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 5px;
+  background: var(--surface-raised);
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.wb-imp-cb.is-on {
+  border-color: var(--rose-600);
+  background: var(--rose-600);
+}
+
+.wb-imp-cover {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+.wb-imp-cover img {
+  width: 100%;
+  height: 100%;
+  padding: 3px;
+  object-fit: contain;
+}
+
+.wb-imp-group__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wb-imp-alias {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.wb-imp-alias input {
+  width: 130px;
+  min-width: 0;
+  padding: 1px 4px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-strong);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-imp-alias input:hover,
+.wb-imp-alias input:focus {
+  border-color: var(--line-strong);
+  background: var(--surface-raised);
+  outline: none;
+}
+
+.wb-imp-alias span {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-imp-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ink-faint);
+  font-size: 9.5px;
+}
+
+.wb-imp-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.wb-imp-sum {
+  padding: 9px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  background: var(--surface-sunken);
+}
+
+.wb-imp-sum span {
+  display: block;
+  color: var(--ink-faint);
+  font-size: 9.5px;
+}
+
+.wb-imp-sum b {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.wb-imp-sum.is-ok b {
+  color: var(--rose-700);
+}
+
+.wb-imp-sum.is-warn {
+  border-color: color-mix(in srgb, #8a5e22 35%, var(--line-soft));
+  background: color-mix(in srgb, #8a5e22 7%, var(--surface-sunken));
+}
+
+.wb-imp-sum.is-warn b {
+  color: #8a5e22;
+}
+
+.wb-imp-table {
+  width: 100%;
+  margin-top: 12px;
+  border-collapse: collapse;
+  overflow: hidden;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  font-size: 10.5px;
+}
+
+.wb-imp-table th,
+.wb-imp-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.wb-imp-table th {
+  background: var(--surface-sunken);
+  color: var(--ink-faint);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.wb-imp-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.wb-imp-table td b {
+  font-weight: 600;
+}
+
+.wb-imp-table .is-keep {
+  color: var(--rose-700);
+  font-weight: 600;
+}
+
+.wb-imp-track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--surface-sunken);
+}
+
+.wb-imp-track span {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--rose-500);
+  transition: width 160ms linear;
+}
+
+.wb-imp-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.wb-imp-opt {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 11px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wb-imp-opt:hover {
+  border-color: var(--line-strong);
+}
+
+.wb-imp-opt.is-on {
+  border-color: var(--rose-400);
+  background: color-mix(in srgb, var(--rose-600) 6%, var(--surface-raised));
+}
+
+.wb-imp-opt.is-fixed {
+  cursor: default;
+  opacity: 0.92;
+}
+
+.wb-imp-opt__k {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-faint);
+  font-size: 9.5px;
+}
+
+.wb-imp-opt__k i {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: var(--surface-raised);
+}
+
+.wb-imp-opt.is-on .wb-imp-opt__k i {
+  border: 3px solid var(--rose-600);
+}
+
+.wb-imp-opt b {
+  color: var(--ink-strong);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.wb-imp-opt span {
+  font-size: 9.5px;
+  line-height: 1.55;
+}
+
+.wb-imp-frow {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line-soft);
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.wb-imp-frow:last-of-type {
+  border-bottom: 0;
+}
+
+.wb-imp-frow > b {
+  color: var(--ink-faint);
+  font-size: 10.5px;
+  font-weight: 500;
+}
+
+.wb-imp-frow > span {
+  color: var(--ink-muted);
+}
+
+.wb-imp-frow code {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--surface-sunken);
+  color: var(--rose-800);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.wb-imp-tags {
+  width: 100%;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--surface-raised);
+  color: var(--ink-strong);
+  font: inherit;
+  font-size: 11px;
+}
+
+.wb-imp-tags:focus {
+  border-color: var(--rose-400);
+  outline: none;
+}
+
+.wb-imp-importing {
+  margin-top: 12px;
+}
+
+.wb-imp-importing > span {
+  display: block;
+  margin-top: 5px;
+  color: var(--ink-faint);
+  font-size: 10px;
+}
+
+.wb-imp-error {
+  margin: 10px 0 0;
+  color: #b3452f;
+  font-size: 10.5px;
+}
+
+.wb-imp-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-sunken);
+}
+
+.wb-imp-footsum {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  margin-right: auto;
+  color: var(--ink-muted);
+  font-size: 11px;
+}
+
+.wb-imp-footsum b {
+  color: var(--rose-800);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.wb-imp-footsum span {
+  margin-left: 6px;
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.wb-imp-btn {
+  flex: none;
+  height: 30px;
+  padding: 0 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.wb-imp-btn:hover:not(:disabled) {
+  border-color: var(--rose-400);
+  color: var(--rose-700);
+}
+
+.wb-imp-btn.is-primary {
+  border-color: var(--rose-500);
+  background: var(--rose-600);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wb-imp-btn.is-primary:hover:not(:disabled) {
+  border-color: var(--rose-600);
+  background: var(--rose-700);
+  color: #ffffff;
+}
+
+.wb-imp-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.wb-imp-input {
+  display: none;
+}
+
+/* ---------- 夜间 ---------- */
+:root[data-theme="night"] .wb-imp-cover {
+  border-color: transparent;
+  background: #ffffff;
+}
+
+:root[data-theme="night"] .wb-imp-sum.is-warn b {
+  color: #e0b273;
+}
+
+:root[data-theme="night"] .wb-imp-error {
+  color: #f0a48f;
+}
+
+@media (max-width: 760px) {
+  .wb-imp-overlay {
+    padding: 0;
+  }
+
+  .wb-imp-dialog {
+    width: 100%;
+    max-height: 100vh;
+    height: 100vh;
+    border-radius: 0;
+    border: 0;
+  }
+
+  .wb-imp-steps {
+    display: none;
+  }
+
+  .wb-imp-options,
+  .wb-imp-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
