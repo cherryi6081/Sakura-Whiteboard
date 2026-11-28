@@ -68,6 +68,7 @@ import type { ExportFormat } from "./exportPlan";
 import { resolveBackHref } from "./backTarget";
 import { buildCursorLabels } from "./cursorLabels";
 import { useImageUpload } from "./useImageUpload";
+import { precheckImageFile, uploadBoardAsset } from "../canvas/assetApi";
 
 /** 右侧属性列宽度（与 CSS 的 --wb-inspector-w 保持一致） */
 const INSPECTOR_WIDTH = 272;
@@ -165,6 +166,16 @@ const ROLE_TEXT: Record<string, string> = {
   viewer: "只读",
   unknown: "未知",
 };
+
+/** 上传链路要求 dataURL 与元素同帧写入，避免"元素有了但文件没有"的闪烁 */
+function blobToDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error("读取图片失败"));
+    reader.readAsDataURL(blob);
+  });
+}
 
 export function BoardPage({ boardId }: { boardId: string }) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
@@ -903,6 +914,37 @@ export function BoardPage({ boardId }: { boardId: string }) {
       bridgeRef.current?.insertImage(asset, dataUrl, point);
     },
   });
+
+  /** 表情包插入复用普通图片的上传链路：只有登录且可编辑时才会被调用 */
+  const uploadEmojiImage = useCallback(
+    async (
+      file: File,
+      point: { clientX: number; clientY: number } | null,
+      size?: { width: number; height: number },
+    ): Promise<boolean> => {
+      if (!canUpload) return false;
+      const precheck = precheckImageFile(file);
+      if ("error" in precheck) {
+        notify(precheck.error);
+        return false;
+      }
+      try {
+        const dataUrl = await blobToDataUrl(file);
+        const { asset } = await uploadBoardAsset({
+          boardId,
+          blob: file,
+          mime: precheck.mime,
+          shareToken,
+        });
+        bridgeRef.current?.insertImage(asset, dataUrl, point, size);
+        return true;
+      } catch (err) {
+        notify(err instanceof Error ? err.message : "表情包上传失败，请重试");
+        return false;
+      }
+    },
+    [boardId, canUpload, notify, shareToken],
+  );
 
   const dismissBanner = () => {
     setBannerDismissed(true);
@@ -1798,6 +1840,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
               setInspectorCollapsed(false);
               writeInspectorCollapsed(false);
             }}
+            canPersistEmoji={canUpload}
+            onUploadEmojiImage={uploadEmojiImage}
           />
         </div>
 

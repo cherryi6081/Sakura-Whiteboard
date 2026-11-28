@@ -10,6 +10,8 @@ import { installExcalidrawExternalLinks, PROJECT_REPO_URL } from "./excalidrawEx
 import { createOpBatcher, createOpDeriver } from "../collab/deriveOps";
 import { restoreDefaultTemplates, useSeedLibrary } from "../library/useSeedLibrary";
 import { NativeLibraryTools } from "../library/NativeLibraryTools";
+import { emojiFileEntryFor } from "../library/emoji/assets";
+import { assetOfFileId, assetOfId } from "../library/emoji/themes";
 import { CanvasSearchIndex } from "./CanvasSearchIndex";
 import { IconBoard } from "../ui/icons";
 
@@ -39,7 +41,12 @@ export type BoardCanvasHandle = {
    * 这样 `addFiles` 与元素同帧生效，不会出现"元素有了但文件没有"的闪烁。
    * `point` 是视口坐标（拖拽/按钮用），不传则落在视口中心。
    */
-  insertImage: (asset: Pick<AssetInfo, "id" | "width" | "height" | "mime">, dataUrl: string, point?: { clientX: number; clientY: number } | null) => void;
+  insertImage: (
+    asset: Pick<AssetInfo, "id" | "width" | "height" | "mime">,
+    dataUrl: string,
+    point?: { clientX: number; clientY: number } | null,
+    size?: { width: number; height: number },
+  ) => void;
   /**
    * 云端载入：整板替换当前画布。
    * 走普通 `updateScene`（不重置派生基线），差异由 `onChange` 派生成本地 op 提交，
@@ -62,6 +69,13 @@ type Props = {
   inspectorCollapsed?: boolean;
   /** 主菜单「属性面板」：展开面板（已展开时点击无副作用） */
   onOpenInspector?: () => void;
+  /** 表情包插入：登录且可编辑时走服务端上传，刷新/协作都能看到 */
+  canPersistEmoji?: boolean;
+  onUploadEmojiImage?: (
+    file: File,
+    point: { clientX: number; clientY: number } | null,
+    size?: { width: number; height: number },
+  ) => Promise<boolean>;
 };
 
 let nonceSeed = 0;
@@ -89,7 +103,7 @@ const sceneKeyOf = (elements: readonly any[]) =>
  * 远端/快照里的图片元素只带 `fileId`（= assetId），由这里按签名 URL 拉回字节补进 `addFiles`，
  * 元素先到、字节后到时会有背压重试，不会留下永久破图。
  */
-export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onApiReady, onOps, onCloudLoad, inspectorCollapsed, onOpenInspector }: Props) {
+export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onApiReady, onOps, onCloudLoad, inspectorCollapsed, onOpenInspector, canPersistEmoji, onUploadEmojiImage }: Props) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   /** 素材库 hook 需要 api 作为依赖，ref 变化不会触发重渲染，这里额外存一份 state */
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
@@ -113,8 +127,18 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
   const remoteSceneKeyRef = useRef("");
   /** 正在拉取字节的 fileId，避免同一张图并发重复请求 */
   const loadingFilesRef = useRef(new Set<string>());
+  /** 正在从素材库重建字节的表情包 fileId（含历史 `emoji:<id>` 格式） */
+  const loadingEmojiRef = useRef(new Set<string>());
 
-  /** 把场景里缺字节的图片元素补齐；元素先到/字节慢到都靠这里收敛。 */
+  /**
+   * 把场景里缺字节的图片元素补齐；元素先到/字节慢到都靠这里收敛。
+   *
+   * 两类来源：
+   * 1. 表情包元素（fileId 以 `emoji:` / `emoji_` 开头）：字节不在服务端，
+   *    按 fileId 反查素材后从内置静态资源或 IndexedDB 原图重建；游客插入、
+   *    刷新重开、协作端拿到远端 op 都走这条路。
+   * 2. 普通图片元素（fileId = 服务端资产 id）：按签名地址拉回字节。
+   */
   const ensureImageFiles = useCallback((api: ExcalidrawImperativeAPI, delayMs = 0) => {
     const run = () => {
       if (apiRef.current !== api) return;
@@ -123,6 +147,27 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
       for (const element of images) {
         const fileId = (element as { fileId?: string }).fileId;
         if (!fileId || files[fileId] || loadingFilesRef.current.has(fileId)) continue;
+
+        // 表情包：fileId 是本地语义 id，服务端没有对应资产，必须从素材库重建
+        if (fileId.startsWith("emoji:") || fileId.startsWith("emoji_")) {
+          if (loadingEmojiRef.current.has(fileId)) continue;
+          const asset =
+            assetOfId((element as { customData?: { emojiId?: string } }).customData?.emojiId ?? null) ??
+            assetOfFileId(fileId);
+          if (!asset) continue;
+          loadingEmojiRef.current.add(fileId);
+          void emojiFileEntryFor(asset, fileId)
+            .then((entry) => {
+              if (apiRef.current !== api) return;
+              api.addFiles([entry as any]);
+            })
+            .catch((err) => {
+              console.warn("[emoji] 表情包原图恢复到画布失败", fileId, err);
+            })
+            .finally(() => loadingEmojiRef.current.delete(fileId));
+          continue;
+        }
+
         loadingFilesRef.current.add(fileId);
         void loadOneFile(api, fileId, shareTokenRef.current)
           .catch((err) => {
@@ -167,13 +212,13 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
       });
       ensureImageFiles(api, 20);
     },
-    insertImage: (asset, dataUrl, point) => {
+    insertImage: (asset, dataUrl, point, size) => {
       const api = apiRef.current;
       if (!api) return;
 
       const scale = Math.min(1, MAX_IMAGE_W / Math.max(1, asset.width), MAX_IMAGE_H / Math.max(1, asset.height));
-      const width = Math.max(1, Math.round(asset.width * scale));
-      const height = Math.max(1, Math.round(asset.height * scale));
+      const width = size ? Math.max(1, Math.round(size.width)) : Math.max(1, Math.round(asset.width * scale));
+      const height = size ? Math.max(1, Math.round(size.height)) : Math.max(1, Math.round(asset.height * scale));
 
       const state = api.getAppState();
       const rect = containerRef.current?.getBoundingClientRect();
@@ -224,7 +269,12 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
         crop: null,
       };
 
-      // 先补文件再放元素：同帧渲染，避免出现一帧"缺图"
+      // 元素先进场景再 addFiles：库的 addFiles 末尾会扫一遍场景图片并解码，
+      // 先 addFiles 的话扫描不到刚插入的元素，只能等兜底刷新，先闪一段灰底占位。
+      api.updateScene({
+        elements: [...api.getSceneElements(), element as any],
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
       api.addFiles([
         {
           id: asset.id,
@@ -235,10 +285,6 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
           version: 1,
         } as any,
       ]);
-      api.updateScene({
-        elements: [...api.getSceneElements(), element as any],
-        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
-      });
     },
   };
 
@@ -455,7 +501,12 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
         </MainMenu>
         {/* 原生 Library 的类别条 + 搜索：注入到侧栏顶部，只接管「展示哪些条目」，
             卡片、点击插入、拖拽、多选、删除仍走库的原生实现。 */}
-        <NativeLibraryTools api={excalidrawApi} rootRef={containerRef} />
+        <NativeLibraryTools
+          api={excalidrawApi}
+          rootRef={containerRef}
+          canPersistEmoji={canPersistEmoji}
+          onUploadEmojiImage={onUploadEmojiImage}
+        />
         {/* 「查找文本」页签的空态画布目录：只补空查询时的结果区，
             原生输入 / 结果列表 / Enter·↑↓·Esc·Ctrl+F 全部保留。 */}
         <CanvasSearchIndex api={excalidrawApi} rootRef={containerRef} />
