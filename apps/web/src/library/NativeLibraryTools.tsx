@@ -44,6 +44,14 @@ import { componentSlugsOfTemplate, templateNamesOfComponent } from "./map";
 import { seedItemId, type LibraryItem } from "./libraryItems";
 import { getKnownLibraryItems, subscribeLibrary } from "./persist";
 import { restoreDefaultTemplates } from "./useSeedLibrary";
+import { EmojiBrowser } from "./emoji/EmojiBrowser";
+import { EmojiImportWizard } from "./emoji/EmojiImportWizard";
+import { insertEmojiAsset, prepareEmojiUpload, type EmojiUploader } from "./emoji/assets";
+import { searchEmoji } from "./emoji/search";
+import { subscribeExtraThemes } from "./emoji/registry";
+import { assetOfId, formatMB, listThemes } from "./emoji/themes";
+import { useEmojiThumb } from "./emoji/useEmojiThumb";
+import type { EmojiAsset, EmojiTheme } from "./emoji/types";
 import "./library.css";
 
 /** 数据未就绪时的兜底列表：只用于名称搜索与计数，不参与 DOM 映射 */
@@ -203,7 +211,8 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
     : null;
 
   unitMap.clear();
-  wrap.classList.toggle("wb-lib-units--hidden", searching);
+  wrap.classList.toggle("wb-lib-units--hidden", searching || state.category === "emoji");
+  panel.classList.toggle("wb-libbar-emoji", state.category === "emoji" && !searching);
 
   /** 一级分组：cat → 首个可见卡片 + 可见数 / 总数 */
   const groups = new Map<string, { first: HTMLElement | null; visible: number; total: number }>();
@@ -315,6 +324,26 @@ function harvestThumbs(host: HTMLElement, unitMap: Map<string, HTMLElement>) {
   });
 }
 
+/** 搜索结果里的表情包缩略图（懒加载，命中时通常已在缓存） */
+function EmojiHitThumb({ asset }: { asset: EmojiAsset }) {
+  const { url, holderRef } = useEmojiThumb(asset, true);
+  return (
+    <span className="wb-lib-hit__thumb wb-lib-hit__thumb--img" ref={holderRef}>
+      {url ? <img src={url} alt="" draggable={false} /> : null}
+    </span>
+  );
+}
+
+function EmojiThemeThumb({ theme }: { theme: EmojiTheme }) {
+  return (
+    <span className="wb-lib-hit__thumb wb-lib-hit__thumb--img">
+      {theme.cover ? (
+        <img src={`${import.meta.env.BASE_URL || "/"}${theme.cover}`} alt="" draggable={false} />
+      ) : null}
+    </span>
+  );
+}
+
 /**
  * 把素材库侧栏钉成常驻 docked。
  *
@@ -335,9 +364,33 @@ function ensureSidebarDocked(api: ExcalidrawImperativeAPI | null) {
 type Props = {
   api: ExcalidrawImperativeAPI | null;
   rootRef: RefObject<HTMLDivElement | null>;
+  canPersistEmoji?: boolean;
+  onUploadEmojiImage?: EmojiUploader;
 };
 
-export function NativeLibraryTools({ api, rootRef }: Props) {
+/** 从下载页/导入向导带回来的主题选择：读一次即清，避免下次打开还停在该主题 */
+function takePendingEmojiTopic(): string | null {
+  try {
+    const slug = sessionStorage.getItem("sakura:emoji.topic");
+    if (slug) sessionStorage.removeItem("sakura:emoji.topic");
+    return slug;
+  } catch {
+    return null;
+  }
+}
+
+/** 只要求落在「表情包」类别（没有具体主题） */
+function takePendingEmojiCategory(): boolean {
+  try {
+    const on = sessionStorage.getItem("sakura:emoji.category") === "1";
+    if (on) sessionStorage.removeItem("sakura:emoji.category");
+    return on;
+  } catch {
+    return false;
+  }
+}
+
+export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmojiImage }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   if (!hostRef.current && typeof document !== "undefined") {
     const host = document.createElement("div");
@@ -346,9 +399,17 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
   }
   const host = hostRef.current;
 
-  const [category, setCategory] = useState(DEFAULT_CATEGORY);
+  const [pendingTopic] = useState(takePendingEmojiTopic);
+  const [pendingEmojiCategory] = useState(takePendingEmojiCategory);
+  const [category, setCategory] = useState(
+    pendingTopic || pendingEmojiCategory ? "emoji" : DEFAULT_CATEGORY,
+  );
   const [templateSlug, setTemplateSlug] = useState<string | null>(null);
+  const [emojiTopic, setEmojiTopic] = useState<string | null>(pendingTopic);
+  const [emojiAssetId, setEmojiAssetId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
+  const [importOpen, setImportOpen] = useState(false);
+  const [importToast, setImportToast] = useState<{ slug: string; label: string; count: number } | null>(null);
   const [revision, setRevision] = useState(0);
   const wasOpenRef = useRef(false);
   const lastItemsRef = useRef<readonly LibraryItem[] | null>(null);
@@ -390,6 +451,33 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
 
   // 用户新增/删除/恢复默认后重算（save 会广播）
   useEffect(() => subscribeLibrary(() => setRevision((value) => value + 1)), []);
+  // 本地导入/下载登记新主题后，重算类别计数、搜索与主题列表
+  useEffect(() => subscribeExtraThemes(() => setRevision((value) => value + 1)), []);
+
+  useEffect(() => {
+    if (!importToast) return;
+    const timer = window.setTimeout(() => setImportToast(null), 6000);
+    return () => window.clearTimeout(timer);
+  }, [importToast]);
+
+  /**
+   * 注入块里的键盘事件不要把「工具快捷键」带到画布。
+   * 搜索框是原生 input，但库的 keydown 会监听更外层容器：E/F/空格会被当成
+   * 橡皮/框架/平移并 preventDefault，表现为输入丢字。这里在 host 的 capture
+   * 阶段截断传播（不 preventDefault，输入/Tab 仍正常）。
+   */
+  useEffect(() => {
+    if (!host) return;
+    const stop = (event: Event) => event.stopPropagation();
+    host.addEventListener("keydown", stop, true);
+    host.addEventListener("keyup", stop, true);
+    host.addEventListener("keypress", stop, true);
+    return () => {
+      host.removeEventListener("keydown", stop, true);
+      host.removeEventListener("keyup", stop, true);
+      host.removeEventListener("keypress", stop, true);
+    };
+  }, [host]);
 
   /**
    * 补回 docked 侧栏丢掉的 Esc 入口。
@@ -438,6 +526,37 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
     return () => document.removeEventListener("keydown", onKeyDown, true);
   }, [api]);
 
+  /**
+   * 表情包拖拽插入：HTML5 拖拽只带自定义类型，避免被 Excalidraw 当成文本/图片文件。
+   * 在 capture 阶段接管 drop，先于库自身的放置逻辑，落点按画布坐标插入单张。
+   */
+  useEffect(() => {
+    const isEmojiDrag = (event: DragEvent) =>
+      event.dataTransfer?.types.includes("application/x-sakura-emoji") ?? false;
+    const onDragOver = (event: DragEvent) => {
+      if (!isEmojiDrag(event)) return;
+      event.preventDefault();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+    };
+    const onDrop = (event: DragEvent) => {
+      if (!isEmojiDrag(event)) return;
+      const root = rootRef.current;
+      if (!root || !(event.target instanceof Node) || !root.contains(event.target)) return;
+      const id = event.dataTransfer?.getData("application/x-sakura-emoji") ?? "";
+      const asset = assetOfId(id);
+      if (!asset) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void insertEmojiAsset(api, rootRef, asset, { clientX: event.clientX, clientY: event.clientY });
+    };
+    document.addEventListener("dragover", onDragOver, true);
+    document.addEventListener("drop", onDrop, true);
+    return () => {
+      document.removeEventListener("dragover", onDragOver, true);
+      document.removeEventListener("drop", onDrop, true);
+    };
+  }, [api, rootRef]);
+
   // 只负责挂载与观察：把类别条插到 library 面板顶部，并在原生重渲染后重贴过滤
   useEffect(() => {
     const root = rootRef.current;
@@ -473,6 +592,8 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
           if (!open) {
             setCategory(DEFAULT_CATEGORY);
             setTemplateSlug(null);
+            setEmojiTopic(null);
+            setEmojiAssetId(null);
             setQuery("");
           }
         }
@@ -537,6 +658,8 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
     return { items, published, personal, templates, components, hits };
   }, [revision, query]);
 
+  const emojiHits = useMemo(() => searchEmoji(query), [query, revision]);
+
   const activeTemplate = templateSlug
     ? catalog.templates.find((item) => catalogEntryOfItem(item.id)?.slug === templateSlug)
     : null;
@@ -552,11 +675,36 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
   if (!host) return null;
 
   const searching = query.trim().length > 0;
+  const emojiHitCount = emojiHits.themes.length + emojiHits.totalAssets;
+  const searchCount = catalog.hits.length + emojiHitCount;
+  const emojiCount = listThemes().reduce((sum, theme) => sum + theme.count, 0);
   const empty = searching
-    ? catalog.hits.length === 0
+    ? searchCount === 0
     : category === "eng"
       ? Boolean(templateSlug) && activeComponents.length === 0
-      : catalog.personal.length === 0;
+      : category === "emoji"
+        ? false
+        : catalog.personal.length === 0;
+
+  const openEmojiTheme = (slug: string) => {
+    setQuery("");
+    setCategory("emoji");
+    setEmojiTopic(slug);
+    setEmojiAssetId(null);
+  };
+
+  const openEmojiAsset = (id: string) => {
+    setEmojiAssetId(id);
+  };
+
+  const openEmojiDownloads = () => {
+    const from = `${window.location.pathname}${window.location.search}`;
+    window.location.assign(`/library/downloads?from=${encodeURIComponent(from)}`);
+  };
+
+  const openLocalImport = () => {
+    setImportOpen(true);
+  };
 
   const insertItem = (itemId: string) => {
     const unit = unitMapRef.current.get(itemId);
@@ -577,16 +725,21 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
   };
 
   const bar = (
-    <div className="wb-libbar">
+    <div className={`wb-libbar${category === "emoji" && !searching ? " wb-libbar--emoji" : ""}`}>
       <div className="wb-libbar__cats" role="group" aria-label="素材类别">
         {searching ? (
           <span className="wb-libbar__cat is-on is-search">
             搜索「{query.trim()}」
-            <span className="n">{catalog.hits.length}</span>
+            <span className="n">{searchCount}</span>
           </span>
         ) : null}
         {LIBRARY_CATEGORIES.map((item) => {
-          const count = item.id === "eng" ? catalog.templates.length : catalog.personal.length;
+          const count =
+            item.id === "eng"
+              ? catalog.templates.length
+              : item.id === "emoji"
+                ? emojiCount
+                : catalog.personal.length;
           const on = !searching && category === item.id;
           return (
             <button
@@ -598,6 +751,8 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
                 setQuery("");
                 setCategory(item.id);
                 setTemplateSlug(null);
+                setEmojiTopic(null);
+                setEmojiAssetId(null);
               }}
             >
               {item.label}
@@ -648,8 +803,58 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
       {searching ? (
         <div className="wb-libbar__hits" role="list" aria-label="搜索结果">
           <div className="wb-libbar__hits-head">
-            「{query.trim()}」· {catalog.hits.length} 条 · 全部行业
+            「{query.trim()}」· {searchCount} 条 · 全部类别
           </div>
+          {emojiHits.themes.map((hit) => (
+            <div className="wb-lib-hit" role="listitem" key={`emoji-theme-${hit.slug}`}>
+              <EmojiThemeThumb theme={hit} />
+              <span className="wb-lib-hit__body">
+                <span className="wb-lib-hit__name">
+                  {hit.label}
+                  {hit.animated ? "（动图）" : ""}
+                </span>
+                <span className="wb-lib-hit__meta">
+                  表情包 · 主题 · {hit.count} 张 · {formatMB(hit.bytes)}
+                </span>
+              </span>
+              <button type="button" className="wb-lib-hit__act" onClick={() => openEmojiTheme(hit.slug)}>
+                打开
+              </button>
+            </div>
+          ))}
+          {emojiHits.assets.slice(0, 40).map((hit) => (
+            <div className="wb-lib-hit" role="listitem" key={hit.id}>
+              <EmojiHitThumb asset={hit} />
+              <span className="wb-lib-hit__body">
+                <span className="wb-lib-hit__name">{hit.name}</span>
+                <span className="wb-lib-hit__meta">
+                  表情包 · {hit.topicLabel} · #{hit.tags[0] ?? "表情"} · {hit.width}×{hit.height} ·{" "}
+                  {hit.format.toUpperCase()}
+                </span>
+                {hit.source !== "builtin" && hit.sourcePath ? (
+                  <span className="wb-lib-hit__path">{hit.sourcePath}</span>
+                ) : null}
+              </span>
+              <button
+                type="button"
+                className="wb-lib-hit__act"
+                onClick={() => {
+                  if (onUploadEmojiImage && canPersistEmoji) {
+                    void prepareEmojiUpload(hit, onUploadEmojiImage).then((ok) => {
+                      if (!ok) void insertEmojiAsset(api, rootRef, hit);
+                    });
+                  } else {
+                    void insertEmojiAsset(api, rootRef, hit);
+                  }
+                }}
+              >
+                插入
+              </button>
+            </div>
+          ))}
+          {emojiHits.totalAssets > 40 ? (
+            <div className="wb-lib-hit__more">还有 {emojiHits.totalAssets - 40} 张，输入更具体的关键词缩小范围</div>
+          ) : null}
           {catalog.hits.map((hit) => {
             const catLabel = hit.entry ? CAT_LABEL[hit.entry.cat] : "";
             const meta =
@@ -682,6 +887,24 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
             );
           })}
         </div>
+      ) : category === "emoji" ? (
+        <EmojiBrowser
+          api={api}
+          rootRef={rootRef}
+          canPersist={Boolean(canPersistEmoji && onUploadEmojiImage)}
+          uploadEmoji={onUploadEmojiImage}
+          topicSlug={emojiTopic}
+          assetId={emojiAssetId}
+          onOpenTheme={openEmojiTheme}
+          onOpenAsset={openEmojiAsset}
+          onBackToThemes={() => {
+            setEmojiTopic(null);
+            setEmojiAssetId(null);
+          }}
+          onBackToGrid={() => setEmojiAssetId(null)}
+          onImport={openLocalImport}
+          onDownloads={openEmojiDownloads}
+        />
       ) : category === "eng" ? (
         templateSlug && activeTemplate ? (
           <>
@@ -792,5 +1015,43 @@ export function NativeLibraryTools({ api, rootRef }: Props) {
     </div>
   );
 
-  return createPortal(bar, host);
+  return (
+    <>
+      {createPortal(bar, host)}
+      {importOpen ? (
+        <EmojiImportWizard
+          onClose={() => setImportOpen(false)}
+          onDone={(themes) => {
+            setImportOpen(false);
+            if (!themes.length) return;
+            setCategory("emoji");
+            setEmojiTopic(null);
+            setEmojiAssetId(null);
+            setQuery("");
+            setImportToast({
+              slug: themes[0].slug,
+              label: themes[0].label,
+              count: themes.reduce((sum, theme) => sum + theme.count, 0),
+            });
+          }}
+        />
+      ) : null}
+      {importToast ? (
+        <div className="wb-lib-import-toast" role="status">
+          <span>
+            已导入「{importToast.label}」· {importToast.count} 张
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              openEmojiTheme(importToast.slug);
+              setImportToast(null);
+            }}
+          >
+            查看主题
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
 }

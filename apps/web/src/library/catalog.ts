@@ -28,22 +28,31 @@ export type CatalogEntry = {
  *
  * 不设「全部」：它和各类别展示同一批元素，属于重复展示。默认落在第一项。
  * `prefixes` 按 library item id 前缀归档；省略 prefixes 的类别是兜底（我的素材）。
- * 以后导入手账 / 表情包，只需在这里追加一条 `{ id, label, prefixes: ["sakura.journal."] }`。
+ * 「表情包」不是原生库条目，由 NativeLibraryTools 的 EmojiBrowser 接管渲染；
+ * 这里保留前缀只为类别计数与搜索文案。以后导入手账，只需追加一条 `{ id, label, prefixes }`。
  */
 export type LibraryCategory = { id: string; label: string; prefixes?: string[] };
 
 export const LIBRARY_CATEGORIES: LibraryCategory[] = [
   { id: "eng", label: "模板", prefixes: ["sakura."] },
+  { id: "emoji", label: "表情包", prefixes: ["sakura.emoji."] },
   { id: "mine", label: "我的素材" },
 ];
 
 export const DEFAULT_CATEGORY = LIBRARY_CATEGORIES[0].id;
 
-/** library item id → 类别 id；没有命中前缀的一律归「我的素材」 */
+/** library item id → 类别 id；取最长命中前缀（emoji 比通用 sakura. 更具体） */
 export function categoryOfItem(itemId: string): string {
-  const hit = LIBRARY_CATEGORIES.find((category) =>
-    category.prefixes?.some((prefix) => itemId.startsWith(prefix)),
-  );
+  let hit: LibraryCategory | null = null;
+  let hitLength = 0;
+  for (const category of LIBRARY_CATEGORIES) {
+    for (const prefix of category.prefixes ?? []) {
+      if (itemId.startsWith(prefix) && prefix.length > hitLength) {
+        hit = category;
+        hitLength = prefix.length;
+      }
+    }
+  }
   return hit?.id ?? "mine";
 }
 
