@@ -1,15 +1,23 @@
 import type { Skeleton } from "../draw";
 import type { Palette } from "../spec";
 import { layered, micro } from "./architecture";
-import { pipeline } from "./data";
-import { clinic } from "./health";
-import { warehouseops } from "./logistics";
+import { dwh, mllifecycle, metrics, pipeline } from "./data";
+import { clearing, insurance, loan, reports } from "./finance";
+import { blueprint, featuretree, funnel } from "./growth";
+import { clinic, emergency, handover } from "./health";
+import { curriculum, govservice, teaching } from "./education";
+import { caseflow, contract, datacompliance, riskmatrix } from "./legal";
+import { port, transportnet, warehouseops } from "./logistics";
 import { gantt, kanban, wbs } from "./management";
+import { linelayout, lowvoltage, pfd, singleline } from "./manufacturing";
 import { cicd } from "./ops";
+import { orgchart, performance, recruiting, supplychain } from "./organization";
+import { banquet, frontdesk, housekeeping, kitchenqc } from "./hotel";
+import { cropcycle, farmops, livestock, trace } from "./agri";
 import { bpmn } from "./process";
 import { journey } from "./product";
 import { er, flow, sequence, state, uml, usecase } from "./software";
-import { floorplan } from "./space";
+import { circulation, floorplan, site, zones } from "./space";
 
 /**
  * 行业类别（目录分组）。
@@ -69,8 +77,48 @@ export const TEMPLATES: Template[] = [
   { slug: "cicd", cat: "ops", prio: "P0", name: "CI/CD 流水线", build: cicd },
   /* 行业试水（设计稿 P0，本轮落地） */
   { slug: "journey", cat: "prod", prio: "P0", name: "用户旅程图", build: journey },
+  { slug: "blueprint", cat: "prod", prio: "P1", name: "服务蓝图", build: blueprint },
+  { slug: "featuretree", cat: "prod", prio: "P0", name: "功能结构树", build: featuretree },
+  { slug: "funnel", cat: "prod", prio: "P1", name: "增长漏斗", build: funnel },
   { slug: "pipeline", cat: "data", prio: "P0", name: "数据管道", build: pipeline },
+  { slug: "dwh", cat: "data", prio: "P0", name: "数仓分层", build: dwh },
+  { slug: "mllifecycle", cat: "data", prio: "P1", name: "机器学习生命周期", build: mllifecycle },
+  { slug: "metrics", cat: "data", prio: "P1", name: "指标体系树", build: metrics },
   { slug: "floorplan", cat: "build", prio: "P0", name: "户型平面图", build: floorplan },
+  { slug: "zones", cat: "build", prio: "P1", name: "建筑功能分区", build: zones },
+  { slug: "site", cat: "build", prio: "P1", name: "施工现场平面", build: site },
+  { slug: "circulation", cat: "build", prio: "P2", name: "室内动线图", build: circulation },
+  { slug: "singleline", cat: "mfg", prio: "P0", name: "电气单线图", build: singleline },
+  { slug: "lowvoltage", cat: "mfg", prio: "P1", name: "弱电系统拓扑", build: lowvoltage },
+  { slug: "linelayout", cat: "mfg", prio: "P1", name: "产线工位布局", build: linelayout },
+  { slug: "pfd", cat: "mfg", prio: "P0", name: "工艺流程图 PFD", build: pfd },
   { slug: "clinic", cat: "med", prio: "P0", name: "门诊就诊流程", build: clinic },
+  { slug: "handover", cat: "med", prio: "P1", name: "病区护理交接", build: handover },
+  { slug: "emergency", cat: "med", prio: "P1", name: "急救绿色通道", build: emergency },
+  { slug: "loan", cat: "fin", prio: "P0", name: "贷款审批流程", build: loan },
+  { slug: "reports", cat: "fin", prio: "P1", name: "财务报表关系", build: reports },
+  { slug: "insurance", cat: "fin", prio: "P1", name: "保险理赔流程", build: insurance },
+  { slug: "clearing", cat: "fin", prio: "P2", name: "支付清算时序", build: clearing },
+  { slug: "orgchart", cat: "org", prio: "P0", name: "组织架构图", build: orgchart },
+  { slug: "recruiting", cat: "org", prio: "P1", name: "招聘流程", build: recruiting },
+  { slug: "performance", cat: "org", prio: "P1", name: "绩效管理闭环", build: performance },
+  { slug: "supplychain", cat: "org", prio: "P0", name: "供应链网络", build: supplychain },
+  { slug: "curriculum", cat: "edu", prio: "P1", name: "课程体系图", build: curriculum },
+  { slug: "teaching", cat: "edu", prio: "P2", name: "教学实施流程", build: teaching },
+  { slug: "govservice", cat: "edu", prio: "P1", name: "政务服务流程", build: govservice },
+  { slug: "contract", cat: "law", prio: "P1", name: "合同审查流程", build: contract },
+  { slug: "riskmatrix", cat: "law", prio: "P1", name: "合规风险矩阵", build: riskmatrix },
+  { slug: "caseflow", cat: "law", prio: "P2", name: "案件处理时序", build: caseflow },
+  { slug: "datacompliance", cat: "law", prio: "P2", name: "数据合规流转", build: datacompliance },
   { slug: "warehouseops", cat: "trans", prio: "P0", name: "仓储作业流程", build: warehouseops },
+  { slug: "transportnet", cat: "trans", prio: "P1", name: "运输网络图", build: transportnet },
+  { slug: "port", cat: "trans", prio: "P2", name: "港口装卸流程", build: port },
+  { slug: "frontdesk", cat: "hotel", prio: "P1", name: "前厅接待流程", build: frontdesk },
+  { slug: "housekeeping", cat: "hotel", prio: "P1", name: "客房清扫 SOP", build: housekeeping },
+  { slug: "kitchenqc", cat: "hotel", prio: "P1", name: "餐饮出品质控", build: kitchenqc },
+  { slug: "banquet", cat: "hotel", prio: "P2", name: "宴会布场平面", build: banquet },
+  { slug: "farmops", cat: "agri", prio: "P1", name: "农事作业流程", build: farmops },
+  { slug: "cropcycle", cat: "agri", prio: "P1", name: "作物生长周期", build: cropcycle },
+  { slug: "livestock", cat: "agri", prio: "P2", name: "养殖场分区", build: livestock },
+  { slug: "trace", cat: "agri", prio: "P1", name: "农产品溯源链", build: trace },
 ];

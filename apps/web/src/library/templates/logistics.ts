@@ -76,3 +76,108 @@ export function warehouseops(p: Palette): Skeleton[] {
 
   return d.els;
 }
+
+/** 运输网络图：五个枢纽 + 干线 + 时效标注 */
+export function transportnet(p: Palette): Skeleton[] {
+  const d = new Pen("sakura.trans.transportnet", p);
+  const hubs = [
+    { x: 488, y: 20, name: "北京" },
+    { x: 62, y: 48, name: "上海" },
+    { x: 286, y: 136, name: "武汉" },
+    { x: 42, y: 238, name: "成都" },
+    { x: 470, y: 238, name: "广州" },
+  ];
+
+  const routes: Array<[number, number, string]> = [
+    [0, 2, "3 h"],
+    [1, 2, "2 h"],
+    [2, 3, "1.5 h"],
+    [2, 4, "2 h"],
+    [3, 4, "4 h"],
+  ];
+
+  routes.forEach(([from, to, time]) => {
+    const a = hubs[from];
+    const b = hubs[to];
+    d.line([[a.x + 17, a.y + 17], [b.x + 17, b.y + 17]], { sw: 2, stroke: "muted" });
+    d.box((a.x + b.x) / 2 + 6, (a.y + b.y) / 2 - 24, 56, 22, {
+      round: true,
+      fill: "head",
+      text: time,
+      size: 8.5,
+      color: "muted",
+    });
+  });
+
+  hubs.forEach((hub) => {
+    d.unit(() => {
+      d.ellipse(hub.x, hub.y, 34, 34, { fill: "wash" });
+      d.text(hub.x + 17, hub.y + 44, hub.name, { size: 9, color: "muted" });
+    });
+  });
+
+  d.box(286, 262, 260, 46, {
+    dash: true,
+    sw: 1,
+    stroke: "faint",
+    text: "干线：航空 + 高铁 + 公路\n时效为门到门参考值",
+    size: 9,
+    color: "muted",
+  });
+  d.text(42, 316, "枢纽之间不画重复线路；新增城市先挂到最近枢纽。", { size: 9, color: "faint", align: "left" });
+
+  return d.els;
+}
+
+/** 港口装卸流程：船舶 → 岸桥 → 堆场 → 集卡 */
+export function port(p: Palette): Skeleton[] {
+  const d = new Pen("sakura.trans.port", p);
+  d.line([[0, 56], [620, 56]], { sw: 2, stroke: "muted" });
+  d.text(12, 42, "码头岸线", { size: 9, color: "muted", align: "left" });
+
+  // 船舶
+  d.unit(() => {
+    d.poly([[24, 74], [150, 74], [128, 112], [46, 112]], { fill: "head" });
+    d.box(52, 54, 62, 20, { fill: "wash", sw: 1 });
+    d.text(87, 130, "船舶", { size: 9, color: "muted" });
+  });
+
+  // 岸桥
+  d.unit(() => {
+    d.line([[196, 196], [196, 44], [306, 44]], { sw: 2 });
+    d.line([[196, 96], [250, 44]], { sw: 1 });
+    d.line([[264, 44], [264, 92]], { sw: 1, stroke: "muted" });
+    d.box(256, 92, 16, 14, { fill: "wash", sw: 1 });
+    d.text(250, 212, "岸桥", { size: 9, color: "muted" });
+  });
+
+  // 堆场
+  d.box(336, 88, 160, 100, { dash: true, sw: 1, stroke: "faint" });
+  d.text(416, 76, "堆场", { size: 9, color: "muted" });
+  for (let i = 0; i < 6; i += 1) {
+    d.box(350 + (i % 3) * 46, 104 + Math.floor(i / 3) * 38, 38, 28, { fill: "head" });
+  }
+
+  // 集卡
+  [120, 214].forEach((y, i) => {
+    d.unit(() => {
+      d.box(532, y, 58, 30, { fill: "head" });
+      d.box(590, y + 6, 20, 24, { fill: "head" });
+      d.ellipse(540, y + 28, 12, 12, { fill: "ink", stroke: "ink" });
+      d.ellipse(584, y + 28, 12, 12, { fill: "ink", stroke: "ink" });
+    });
+    d.text(560, y + 52, i === 0 ? "集卡 1" : "集卡 2", { size: 8.5, color: "muted" });
+  });
+
+  d.arrow([[156, 94], [196, 94]], { head: "arrow", sw: 1.5 });
+  d.arrow([[278, 60], [336, 60], [336, 100]], { head: "arrow", sw: 1.5 });
+  d.arrow([[496, 138], [532, 138]], { head: "arrow", sw: 1.5 });
+
+  d.text(24, 246, "装卸顺序：先卸后装；危险品箱单独堆存并设置隔离区。", {
+    size: 9,
+    color: "faint",
+    align: "left",
+  });
+
+  return d.els;
+}

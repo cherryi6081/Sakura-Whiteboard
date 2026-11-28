@@ -9,6 +9,7 @@
 import { Pen, type Pt, type Skeleton } from "./draw";
 import type { Palette } from "./spec";
 import type { TemplateCat } from "./templates";
+import { INDUSTRY_COMPONENTS } from "./industryComponents";
 
 /** 四分之一圆弧（门扇轨迹）；角度用度，y 轴向下 */
 function quarterArc(cx: number, cy: number, r: number, from: number, to: number): Pt[] {
@@ -1258,4 +1259,7 @@ export const COMPONENTS: Component[] = [
       return d.els;
     },
   },
+
+  /* 行业扩充元件：见 industryComponents.ts（设计稿剩余 40 条模板的配套零件） */
+  ...INDUSTRY_COMPONENTS,
 ];
