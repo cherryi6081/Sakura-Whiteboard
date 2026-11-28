@@ -68,9 +68,6 @@ export const CAT_LABEL: Record<TemplateCat, string> = {
   agri: "农业",
 };
 
-/** 面板一级分组的展示顺序 */
-export const CAT_ORDER = Object.keys(CAT_LABEL) as TemplateCat[];
-
 export const CATALOG: CatalogEntry[] = [
   ...TEMPLATES.map<CatalogEntry>((template) => ({
     id: `sakura.${template.cat}.${template.slug}`,

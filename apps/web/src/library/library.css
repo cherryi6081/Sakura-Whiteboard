@@ -572,69 +572,6 @@
 
 /* ---------- 一级：行业分组 ---------- */
 
-/* 分组下拉：和搜索框同一套胶囊骨架，只把「行业」标签放在左侧 */
-.wb-libbar__filter {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.wb-libbar__filter-label {
-  flex: 0 0 auto;
-  color: var(--ink-faint);
-  font-size: 11px;
-}
-
-.wb-libbar__select {
-  position: relative;
-  display: flex;
-  align-items: center;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--radius-pill);
-  background: var(--surface-sunken);
-  transition: border-color var(--dur-fast) var(--ease-standard);
-}
-
-.wb-libbar__select:focus-within {
-  border-color: var(--line-strong);
-}
-
-.wb-libbar__select select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  padding: 0 16px 0 0;
-  border: 0;
-  outline: none;
-  appearance: none;
-  -webkit-appearance: none;
-  background: transparent;
-  color: var(--ink-strong);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.wb-libbar__select select:focus-visible {
-  outline: none;
-}
-
-.wb-libbar__select svg {
-  position: absolute;
-  right: 11px;
-  fill: none;
-  stroke: var(--ink-faint);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  pointer-events: none;
-}
-
 /*
  * 行业分组标题：插在原生网格里，占满整行。
  * 只读 `data-wb-group` 节点的样式；显隐由 NativeLibraryTools 写 style.display。
@@ -703,20 +640,7 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, #d39ab1 24%, transparent);
 }
 
-/* 行业下拉：边界与搜索框同档；下拉面板本身用 color-scheme 跟随深色 */
-:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__select {
-  border-color: #66718a;
-}
-
-:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__select:focus-within {
-  border-color: #d39ab1;
-  box-shadow: 0 0 0 2px color-mix(in srgb, #d39ab1 24%, transparent);
-}
-
-:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__select select {
-  color-scheme: dark;
-}
-
+/* 夜间：二级返回按钮 */
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__back:hover {
   background: #232d45;
 }
