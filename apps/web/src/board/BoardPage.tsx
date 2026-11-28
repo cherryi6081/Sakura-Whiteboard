@@ -1774,6 +1774,17 @@ export function BoardPage({ boardId }: { boardId: string }) {
               if (window.__board) window.__board.ready = true;
               // 首帧快照：身份可能晚于画布就绪，captureFirstFrame 内部只放行一次
               captureFirstFrame();
+              // 从素材下载页 / 导入向导返回时，自动把素材库展开到「表情包」
+              try {
+                if (sessionStorage.getItem("sakura:open-library") === "1") {
+                  sessionStorage.removeItem("sakura:open-library");
+                  window.setTimeout(() => {
+                    api.toggleSidebar({ name: "default", tab: "library", force: true });
+                  }, 420);
+                }
+              } catch {
+                // storage 不可用时忽略
+              }
             }}
             onOps={(ops) => {
               window.__board?.opBatches.push(ops);

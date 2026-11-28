@@ -18,6 +18,7 @@ export type BoardRoute =
   | { kind: "join"; token: string }
   | { kind: "philosophy" }
   | { kind: "usage" }
+  | { kind: "library-downloads"; from: string | null }
   | { kind: "index" };
 
 /** 与 `LIMITS.boardIdPattern` 保持一致：12 位 `[A-Za-z0-9_-]`。 */
@@ -69,6 +70,11 @@ export function parseBoardRoute(pathname: string, search = ""): BoardRoute {
   // 说明页：产品理念 / 使用方式（纯静态内容，不做登录限制）
   if (/^\/philosophy\/?$/.test(pathname)) return { kind: "philosophy" };
   if (/^\/usage\/?$/.test(pathname)) return { kind: "usage" };
+  // 素材下载页：站内页面，`from` 只接受站内白名单路径，回到来源白板
+  if (/^\/library\/downloads\/?$/.test(pathname)) {
+    const params = new URLSearchParams(search);
+    return { kind: "library-downloads", from: sanitizeReturnTo(params.get("from")) };
+  }
   // `/spike` 与历史入口 `/?board=xxx` 都进 M2 前置验证页（boardId 同样来自地址栏）
   if (/^\/spike\/?$/.test(pathname) || new URLSearchParams(search).has("board")) {
     return { kind: "spike" };

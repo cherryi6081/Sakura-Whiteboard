@@ -17,6 +17,7 @@ import { parseBoardRoute } from "./board/route";
 import { BoardsPage } from "./boards/BoardsPage";
 import { TrashPage } from "./boards/TrashPage";
 import { JoinSpacePage } from "./boards/JoinSpacePage";
+import { DownloadsPage } from "./library/downloads/DownloadsPage";
 import { HomePage } from "./home/HomePage";
 import { PhilosophyPage } from "./info/PhilosophyPage";
 import { UsagePage } from "./info/UsagePage";
@@ -56,6 +57,8 @@ createRoot(document.getElementById("root")!).render(
         <PhilosophyPage />
       ) : route.kind === "usage" ? (
         <UsagePage />
+      ) : route.kind === "library-downloads" ? (
+        <DownloadsPage from={route.from} />
       ) : route.kind === "spike" ? (
         <SpikeApp />
       ) : (
