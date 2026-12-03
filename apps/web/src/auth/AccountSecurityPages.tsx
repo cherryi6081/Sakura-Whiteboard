@@ -3,7 +3,7 @@ import { assessPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from "@white
 import { forgotPassword, resetPassword, verifyEmail } from "./authApi";
 import { IconAlert, IconBack } from "../ui/icons";
 import { FujiScene } from "../home/FujiScene";
-import { useThemePeriod } from "../theme/ThemeClock";
+import { useAutoPeriod } from "../theme/ThemeClock";
 
 /**
  * 账号安全的三个独立落地页：找回密码、重置密码、邮箱验证。
@@ -21,7 +21,7 @@ function SecurityShell({
   caption: ReactNode;
   children: ReactNode;
 }) {
-  const period = useThemePeriod();
+  const period = useAutoPeriod();
   return (
     <div className="wb-auth" data-period={period}>
       <FujiScene period={period} />

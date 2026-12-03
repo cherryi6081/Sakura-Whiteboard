@@ -10,7 +10,7 @@ import { fetchProviders, login, register, type MePayload } from "./authApi";
 import { isRestrictedPath } from "../board/route";
 import { IconAlert, IconBack, IconEye, IconEyeOff } from "../ui/icons";
 import { FujiScene } from "../home/FujiScene";
-import { useThemePeriod } from "../theme/ThemeClock";
+import { useAutoPeriod } from "../theme/ThemeClock";
 
 /**
  * 登录 / 注册页（M5，开发文档 §8.6.3；视觉方案 §4.4）。
@@ -46,7 +46,7 @@ export function AuthPage({
   const [oauthBusy, setOauthBusy] = useState<"github" | "google" | null>(null);
   const [showPassword, setShowPassword] = useState(false);
   const [providers, setProviders] = useState<{ github: boolean; google: boolean } | null>(null);
-  const period = useThemePeriod();
+  const period = useAutoPeriod();
 
   // 第三方入口由服务端配置决定：缺配置时不渲染按钮；错误码从回跳 URL 读一次后清掉
   useEffect(() => {

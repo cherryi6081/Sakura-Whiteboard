@@ -47,18 +47,43 @@
 }
 
 /*
- * 白底岛：画布本轮不跟随时辰（专项后续处理）。
- * 页面根节点在夜间会把 --neutral-800 换成 --ink-muted、把玫瑰水洗底压深，
- * 画布子树把受影响的变量钉回白天值，避免白底上出现浅字或暗粉块。
- * 白天这条规则不生效（数值与原 token 相同）。
+ * 夜色下画布交给库的 theme="dark"：这里不再把库变量钉回白天值。
+ * 三块岛（侧栏 / 属性面板 / 工具条）的深色适配见文件末尾的
+ * 「三块岛 · 夜间」段；画布本体由库的 filter 统一反色。
  */
-:root[data-theme="night"] .wb-canvas .excalidraw {
-  --color-muted-darker: #4a3b41;
-  --color-primary-light: #f4e3e9;
-  --color-primary-light-darker: #edd2de;
-  --color-surface-high: #f4e3e9;
-  --color-surface-primary-container: #f4e3e9;
-  --select-highlight-color: #edd2de;
+
+/*
+ * 夜档进出的落纸遮罩：与目标纸色同色，140ms 淡入 → 换 theme → 260ms 淡出。
+ * `filter: invert()` 不能插值，硬切会像闪断；遮罩把这一下藏在峰值里。
+ * 只挂在编辑页画布容器上，导出与缩略图不经过这里。
+ */
+.wb-canvas__paper-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  animation: wb-paper-flash 460ms ease-in-out both;
+}
+
+@keyframes wb-paper-flash {
+  0% {
+    opacity: 0;
+  }
+  30% {
+    opacity: 1;
+  }
+  35% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-canvas__paper-flash {
+    display: none;
+  }
 }
 
 /*
@@ -73,8 +98,8 @@
   height: 32px;
   padding: 0;
   border-radius: var(--radius-pill);
-  border: 1px solid var(--neutral-200);
-  background: var(--paper);
+  border: 1px solid var(--line-soft);
+  background: var(--surface-raised);
   color: var(--neutral-900);
   box-shadow: var(--shadow-1);
   /* 下方竖条 48 宽（x=16..64，中心 40），菜单键 32 宽（x=16..48，中心 32）：
@@ -187,9 +212,9 @@
 
 /* 工具条：圆角 14 / 1px 描边 / 二级阴影，高度与内边距保持库的 44 + 4 */
 .wb-canvas .excalidraw .App-toolbar {
-  border: 1px solid var(--neutral-200);
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-lg);
-  background: var(--paper);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-2);
   padding: 4px;
 }
@@ -197,9 +222,9 @@
 /* 缩放 / 撤销重做浮岛：胶囊口径（40 高外壳 = 32 控件 + 4 内边距 + 描边） */
 .wb-canvas .excalidraw .zoom-actions {
   height: 40px;
-  border: 1px solid var(--neutral-200);
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-pill);
-  background: var(--paper);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-2);
   padding: 4px;
 }
@@ -285,9 +310,9 @@
 .wb-canvas .excalidraw .undo-redo-buttons {
   height: 40px;
   padding: 4px;
-  border: 1px solid var(--neutral-200);
+  border: 1px solid var(--line-soft);
   border-radius: var(--radius-pill);
-  background: var(--paper);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-2);
 }
 
@@ -771,6 +796,62 @@
 }
 
 /* ==========================================================================
+ * 三块岛 · 晨 / 暮
+ *
+ * 库原生件只认 --island-bg-color / --sidebar-bg-color / --color-surface-* 这一套，
+ * 根节点的四档表面 token 穿不进去。晨暮各补一组同名的冷/暖别名，让侧栏、
+ * 属性面板与工具条跟着纸色走；白天不命中这两块，逐字节不变。
+ * ========================================================================== */
+
+:root[data-ui-period="dawn"] .wb-canvas .excalidraw .sidebar[data-wb-island],
+:root[data-ui-period="dawn"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] {
+  --island-bg-color: #fbfdff;
+  --sidebar-bg-color: #fbfdff;
+  --sidebar-border-color: #dde7f2;
+  --sidebar-shadow: 0 10px 26px rgba(48, 62, 84, 0.14);
+
+  --color-surface-lowest: #fbfdff;
+  --color-surface-low: #f4f8fc;
+  --color-surface-mid: #eef5fc;
+  --color-surface-high: #e4eef7;
+  --color-surface-primary-container: #f1e5eb;
+  --color-on-surface: #2d3442;
+  --color-muted: #566270;
+  --color-muted-darker: #2d3442;
+  --color-disabled: #94a1b1;
+
+  --default-border-color: #8291a5;
+  --dialog-border-color: #8291a5;
+  --input-bg-color: #f4f8fc;
+  --input-border-color: #8291a5;
+  --input-label-color: #566270;
+}
+
+:root[data-ui-period="dusk"] .wb-canvas .excalidraw .sidebar[data-wb-island],
+:root[data-ui-period="dusk"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] {
+  --island-bg-color: #fffaf4;
+  --sidebar-bg-color: #fffaf4;
+  --sidebar-border-color: #eedfd0;
+  --sidebar-shadow: 0 10px 26px rgba(96, 68, 44, 0.15);
+
+  --color-surface-lowest: #fffaf4;
+  --color-surface-low: #fbf3ea;
+  --color-surface-mid: #f8ede2;
+  --color-surface-high: #f2e5d6;
+  --color-surface-primary-container: #f6e2e2;
+  --color-on-surface: #3b2f28;
+  --color-muted: #6b5a4e;
+  --color-muted-darker: #3b2f28;
+  --color-disabled: #a3907f;
+
+  --default-border-color: #a08a76;
+  --dialog-border-color: #a08a76;
+  --input-bg-color: #fbf3ea;
+  --input-border-color: #a08a76;
+  --input-label-color: #6b5a4e;
+}
+
+/* ==========================================================================
  * 三块岛 · 夜间（design/night-sidebar-design.html 01–03）
  *
  * 只作用于带 data-wb-island 的库侧栏与属性面板；画布、顶栏、应用外壳不在
@@ -1042,7 +1123,7 @@
  * 描边色取 --line-strong（#a08d95，对白纸 3.1:1），配合原有投影把面板从画布上分层。
  */
 .wb-canvas .excalidraw .dropdown-menu-container {
-  background: var(--paper);
+  background: var(--surface-raised);
   box-shadow: 0 0 0 1px var(--line-strong), var(--shadow-2);
 }
 

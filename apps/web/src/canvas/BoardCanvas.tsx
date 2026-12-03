@@ -4,16 +4,19 @@ import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import type { ElementOp } from "@whiteboard/shared";
 import type { AssetInfo } from "./assetApi";
 import { AssetApiError, fetchAssetAsDataUrl } from "./assetApi";
+import { canvasFileEntry, demoteGifFilesOnCanvas, getGifSource } from "./animatedGif";
 import { isAllowedEmbedUrl } from "./embedPolicy";
 import { installExcalidrawZhFallback } from "./excalidrawZhFallback";
 import { installExcalidrawExternalLinks, PROJECT_REPO_URL } from "./excalidrawExternalLinks";
 import { createOpBatcher, createOpDeriver } from "../collab/deriveOps";
 import { restoreDefaultTemplates, useSeedLibrary } from "../library/useSeedLibrary";
+import { setKnownLibraryItems } from "../library/persist";
 import { NativeLibraryTools } from "../library/NativeLibraryTools";
 import { emojiFileEntryFor } from "../library/emoji/assets";
 import { assetOfFileId, assetOfId } from "../library/emoji/themes";
 import { CanvasSearchIndex } from "./CanvasSearchIndex";
 import { IconBoard } from "../ui/icons";
+import type { Period } from "../home/usePeriod";
 
 /** 画布内的中性配置：白底、新建元素默认描边为品牌色（视觉方案 §5.2）。网格默认关闭，不设 gridSize。 */
 const CANVAS_INITIAL_DATA = {
@@ -26,6 +29,17 @@ const CANVAS_INITIAL_DATA = {
 /** 图片落画布时的最大显示尺寸（超出按比例缩小，不放大） */
 const MAX_IMAGE_W = 720;
 const MAX_IMAGE_H = 540;
+
+/**
+ * 四档纸色温度。晨/暮只给「默认白纸」加一层极浅的温度，不写元素、不广播；
+ * 夜档交给 Excalidraw 的深色反色，这里的值只用于遮罩与外壳对齐。
+ */
+const PAPER_TINT: Record<Period, string> = {
+  dawn: "#fbfdff",
+  day: "#ffffff",
+  dusk: "#fdf8f1",
+  night: "#101828",
+};
 
 export type BoardCanvasHandle = {
   getElements: () => readonly any[];
@@ -57,6 +71,8 @@ export type BoardCanvasHandle = {
 
 type Props = {
   initialElements: readonly any[];
+  /** 覆盖后的有效时辰：夜档给 Excalidraw 深色，晨/暮只给默认白纸加一层温度 */
+  period: Period;
   viewModeEnabled?: boolean;
   /** 分享 token：拉取图片字节时用于通过权限判定 */
   shareToken?: string | null;
@@ -103,8 +119,15 @@ const sceneKeyOf = (elements: readonly any[]) =>
  * 远端/快照里的图片元素只带 `fileId`（= assetId），由这里按签名 URL 拉回字节补进 `addFiles`，
  * 元素先到、字节后到时会有背压重试，不会留下永久破图。
  */
-export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onApiReady, onOps, onCloudLoad, inspectorCollapsed, onOpenInspector, canPersistEmoji, onUploadEmojiImage }: Props) {
+export function BoardCanvas({ initialElements, period, viewModeEnabled, shareToken, onApiReady, onOps, onCloudLoad, inspectorCollapsed, onOpenInspector, canPersistEmoji, onUploadEmojiImage }: Props) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
+  /**
+   * 画布自己的时辰：夜间跨档时故意比 chrome 慢 140ms，让纸色遮罩先淡入，
+   * 把 `filter: invert()` 的硬切藏在峰值里；晨/昼/暮之间直接跟随。
+   */
+  const [themePeriod, setThemePeriod] = useState<Period>(period);
+  const prevPeriodRef = useRef(period);
+  const [paperFlash, setPaperFlash] = useState<{ key: number; color: string } | null>(null);
   /** 素材库 hook 需要 api 作为依赖，ref 变化不会触发重渲染，这里额外存一份 state */
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
   // 接管素材库的加载/保存：内容来自 localStorage，首次为空时播种首批 P0 模板
@@ -159,7 +182,8 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
           void emojiFileEntryFor(asset, fileId)
             .then((entry) => {
               if (apiRef.current !== api) return;
-              api.addFiles([entry as any]);
+              // 动图：画布注册透明占位，真实字节留给叠加层
+              api.addFiles([canvasFileEntry(entry) as any]);
             })
             .catch((err) => {
               console.warn("[emoji] 表情包原图恢复到画布失败", fileId, err);
@@ -276,14 +300,14 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
         captureUpdate: CaptureUpdateAction.IMMEDIATELY,
       });
       api.addFiles([
-        {
+        canvasFileEntry({
           id: asset.id,
           mimeType: asset.mime,
           dataURL: dataUrl,
           created: Date.now(),
           lastRetrieved: Date.now(),
           version: 1,
-        } as any,
+        }) as any,
       ]);
     },
   };
@@ -366,6 +390,12 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
   // 帮助弹窗里的「发现问题？提交反馈」由库写死指向官方仓库，这里改到本项目 issues
   useEffect(() => installExcalidrawExternalLinks(), []);
 
+  // GIF 动图：canvas 只画首帧，这里用 DOM 叠加层播放原始 GIF
+  useEffect(() => {
+    if (!excalidrawApi || !containerRef.current) return;
+    return installAnimatedGifLayer(excalidrawApi, containerRef.current);
+  }, [excalidrawApi]);
+
   useEffect(() => {
     const flush = () => batcherRef.current.flushNow();
     window.addEventListener("pointerup", flush);
@@ -379,9 +409,46 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
     };
   }, []);
 
+  // 夜档进出时先落纸色遮罩，再切 Excalidraw 的 theme；晨/昼/暮直接跟随
+  useEffect(() => {
+    if (prevPeriodRef.current === period) return;
+    prevPeriodRef.current = period;
+
+    const crossesNight = period === "night" || themePeriod === "night";
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // 标签页在后台、或 reduce：跳过遮罩，回来即是目标值
+    if (!crossesNight || reduce || document.visibilityState !== "visible") {
+      setThemePeriod(period);
+      return;
+    }
+
+    setPaperFlash({ key: Date.now(), color: PAPER_TINT[period] });
+    const timer = window.setTimeout(() => setThemePeriod(period), 140);
+    return () => window.clearTimeout(timer);
+  }, [period, themePeriod]);
+
+  // 遮罩播完自动移除（总时长与 CSS 动画一致）
+  useEffect(() => {
+    if (!paperFlash) return;
+    const timer = window.setTimeout(() => setPaperFlash(null), 460);
+    return () => window.clearTimeout(timer);
+  }, [paperFlash]);
+
+  // 晨/暮的纸色温度：只接管默认白与我们自己设过的纸色，用户自定义背景一律不动
+  useEffect(() => {
+    if (!excalidrawApi || themePeriod === "night") return;
+    const target = PAPER_TINT[themePeriod];
+    const current = excalidrawApi.getAppState().viewBackgroundColor;
+    if (current === target) return;
+    if (current !== "#ffffff" && current !== PAPER_TINT.dawn && current !== PAPER_TINT.dusk) return;
+    excalidrawApi.updateScene({ appState: { viewBackgroundColor: target } });
+  }, [excalidrawApi, themePeriod]);
+
   return (
-    <div ref={containerRef} style={{ height: "100%", width: "100%" }}>
+    <div ref={containerRef} style={{ height: "100%", width: "100%", position: "relative" }}>
       <Excalidraw
+        // 夜档交给库的反色：静态 canvas 与 GIF 叠层走同一份 filter，导出仍白底
+        theme={themePeriod === "night" ? "dark" : "light"}
         excalidrawAPI={(api) => {
           apiRef.current = api;
           setExcalidrawApi(api);
@@ -394,6 +461,9 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
           }, 0);
         }}
         initialData={CANVAS_INITIAL_DATA}
+        // 侧栏卡片按 DOM 顺序对齐素材库数组；导入/恢复默认后必须立刻换基线，
+        // 否则索引一错，模板卡会显示成同位置的其它素材。
+        onLibraryChange={(items) => setKnownLibraryItems(items)}
         // 整包切到库自带简体中文语言包：右键菜单、属性面板、弹窗、工具栏提示
         // 全部走库内翻译，不在外面逐条覆盖。
         langCode="zh-CN"
@@ -461,7 +531,6 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
             </MainMenu.ItemLink>
           </MainMenu.Group>
           <MainMenu.Separator />
-          <MainMenu.DefaultItems.ToggleTheme />
           <MainMenu.DefaultItems.ChangeCanvasBackground />
           {!viewModeEnabled ? (
             <>
@@ -506,13 +575,164 @@ export function BoardCanvas({ initialElements, viewModeEnabled, shareToken, onAp
           rootRef={containerRef}
           canPersistEmoji={canPersistEmoji}
           onUploadEmojiImage={onUploadEmojiImage}
+          inspectorCollapsed={inspectorCollapsed}
         />
         {/* 「查找文本」页签的空态画布目录：只补空查询时的结果区，
             原生输入 / 结果列表 / Enter·↑↓·Esc·Ctrl+F 全部保留。 */}
         <CanvasSearchIndex api={excalidrawApi} rootRef={containerRef} />
       </Excalidraw>
+      {paperFlash ? (
+        <div
+          key={paperFlash.key}
+          className="wb-canvas__paper-flash"
+          style={{ background: paperFlash.color }}
+          aria-hidden="true"
+        />
+      ) : null}
     </div>
   );
+}
+
+/**
+ * GIF 动图叠加层。
+ *
+ * Excalidraw 把图片统一画在 canvas 上，canvas 只会绘制 GIF 的第一帧，所以插入后
+ * 看起来是静态图。这里在静态 canvas 之上、交互 canvas 之下挂一个不接收指针事件的
+ * DOM 层，用 <img> 播放原始 GIF；位置、缩放、旋转、透明度每帧跟随 appState。
+ *
+ * 只处理注册表里有真实 GIF 字节的元素（见 `animatedGif.ts`）：画布侧拿到的是全透明
+ * 占位，不会画首帧，因此透明区域能透出下面的内容。导出 PNG/PDF、看板缩略图、主题封面
+ * 仍由 canvas 生成，导出时会临时换回 GIF 字节，因此只能是首帧——这是有意的静态边界。
+ */
+function installAnimatedGifLayer(api: ExcalidrawImperativeAPI, root: HTMLElement): () => void {
+  // 兜底：把仍以 GIF 字节注册的旧文件项换成透明占位，避免热更新/旧状态残留首帧
+  demoteGifFilesOnCanvas(api);
+  let layer: HTMLDivElement | null = null;
+  const nodes = new Map<string, HTMLImageElement>();
+  let frame = 0;
+  let dark = false;
+
+  const ensureLayer = (canvas: HTMLCanvasElement): HTMLDivElement => {
+    if (layer?.isConnected) return layer;
+    const next = document.createElement("div");
+    next.className = "wb-gif-layer";
+    next.setAttribute("aria-hidden", "true");
+    Object.assign(next.style, {
+      position: "absolute",
+      overflow: "hidden",
+      pointerEvents: "none",
+      zIndex: "1",
+    });
+    // 挂在静态 canvas 的 wrapper 之后：同层级里排在静态 canvas 后面、交互 canvas 之前
+    const wrapper = canvas.parentElement;
+    if (wrapper?.parentElement) wrapper.after(next);
+    else root.append(next);
+    layer = next;
+    // 极端情况下 React 重挂载会移除旧层，这里把仍在使用的节点搬到新层里
+    for (const node of nodes.values()) next.append(node);
+    return next;
+  };
+
+  const tick = () => {
+    frame = requestAnimationFrame(tick);
+    const canvas = root.querySelector<HTMLCanvasElement>("canvas.excalidraw__canvas.static");
+    if (!canvas) return;
+    const target = ensureLayer(canvas);
+
+    // 叠加层原点对齐静态 canvas 左上角，之后所有坐标都以画布像素为单位
+    const canvasRect = canvas.getBoundingClientRect();
+    const parent = target.offsetParent as HTMLElement | null;
+    const parentRect = parent?.getBoundingClientRect();
+    const originLeft = canvasRect.left - (parentRect?.left ?? 0) + (parent?.scrollLeft ?? 0);
+    const originTop = canvasRect.top - (parentRect?.top ?? 0) + (parent?.scrollTop ?? 0);
+    target.style.left = `${originLeft}px`;
+    target.style.top = `${originTop}px`;
+    target.style.width = `${canvasRect.width}px`;
+    target.style.height = `${canvasRect.height}px`;
+
+    // 夜间模式下库会给 canvas 套 invert 滤镜，叠加层要跟着套同一份，颜色才一致
+    const isDark = Boolean(canvas.closest(".excalidraw")?.classList.contains("theme--dark"));
+    if (isDark !== dark) {
+      dark = isDark;
+      target.style.filter = isDark ? getComputedStyle(canvas).filter : "none";
+    }
+
+    const files = api.getFiles();
+    const appState = api.getAppState();
+    const zoom = appState.zoom?.value || 1;
+    const scrollX = appState.scrollX ?? 0;
+    const scrollY = appState.scrollY ?? 0;
+    const alive = new Set<string>();
+
+    for (const element of api.getSceneElements()) {
+      if (element.isDeleted || element.type !== "image") continue;
+      const fileId = (element as { fileId?: string }).fileId ?? "";
+      const file = files[fileId];
+      // 优先用注册表里的真实 GIF；兜底兼容仍以 GIF mime 注册的旧文件项
+      const source =
+        getGifSource(fileId) ??
+        (file && file.mimeType === "image/gif" && file.dataURL
+          ? { mimeType: file.mimeType, dataURL: file.dataURL }
+          : null);
+      if (!source) continue;
+      alive.add(element.id);
+
+      let img = nodes.get(element.id);
+      if (!img) {
+        img = document.createElement("img");
+        img.alt = "";
+        img.draggable = false;
+        img.decoding = "async";
+        img.style.position = "absolute";
+        nodes.set(element.id, img);
+        target.append(img);
+      }
+      // 只在 dataURL 变化时换 src，避免每帧重设导致动画从头播放
+      if (img.getAttribute("src") !== source.dataURL) img.src = source.dataURL;
+
+      const width = element.width * zoom;
+      const height = element.height * zoom;
+      const left = (element.x + scrollX) * zoom;
+      const top = (element.y + scrollY) * zoom;
+      const visible =
+        width > 0 &&
+        height > 0 &&
+        left + width > 0 &&
+        top + height > 0 &&
+        left < canvasRect.width &&
+        top < canvasRect.height;
+      if (!visible) {
+        img.style.display = "none";
+        continue;
+      }
+
+      img.style.display = "block";
+      img.style.left = `${left}px`;
+      img.style.top = `${top}px`;
+      img.style.width = `${width}px`;
+      img.style.height = `${height}px`;
+      img.style.opacity = String((element.opacity ?? 100) / 100);
+      // 与 Excalidraw 画布同一套变换：先按元素 scale 做镜像，再绕中心旋转
+      const [scaleX, scaleY] = element.scale ?? [1, 1];
+      img.style.transformOrigin = "50% 50%";
+      img.style.transform = `rotate(${element.angle || 0}rad) scale(${scaleX}, ${scaleY})`;
+    }
+
+    for (const [id, node] of nodes) {
+      if (alive.has(id)) continue;
+      node.remove();
+      nodes.delete(id);
+    }
+  };
+
+  frame = requestAnimationFrame(tick);
+  return () => {
+    cancelAnimationFrame(frame);
+    for (const node of nodes.values()) node.remove();
+    nodes.clear();
+    layer?.remove();
+    layer = null;
+  };
 }
 
 /**
@@ -527,14 +747,14 @@ async function loadOneFile(api: ExcalidrawImperativeAPI, assetId: string, shareT
     try {
       const { dataUrl, mime } = await fetchAssetAsDataUrl(assetId, shareToken);
       api.addFiles([
-        {
+        canvasFileEntry({
           id: assetId,
           mimeType: mime,
           dataURL: dataUrl,
           created: Date.now(),
           lastRetrieved: Date.now(),
           version: 1,
-        } as any,
+        }) as any,
       ]);
       return;
     } catch (err) {

@@ -5,7 +5,7 @@ import { publishLogout } from "../auth/authEvents";
 import { useCreateBoard } from "../boards/useCreateBoard";
 import { GUEST_OWNER, setActiveOwner, userOwner } from "../boards/recentBoards";
 import { FujiScene } from "./FujiScene";
-import { useThemePeriod } from "../theme/ThemeClock";
+import { useAutoPeriod } from "../theme/ThemeClock";
 import { UserMark } from "../ui/UserMark";
 
 /**
@@ -26,7 +26,7 @@ export function HomePage() {
   const [loggingOut, setLoggingOut] = useState(false);
   const accountRef = useRef<HTMLDivElement | null>(null);
   const userButtonRef = useRef<HTMLButtonElement | null>(null);
-  const period = useThemePeriod();
+  const period = useAutoPeriod();
   // 首页建板也要按身份记本机最近列表：登录时记进账号那份，未登录记游客那份
   const owner = account.status === "authed" ? userOwner(account.user.id) : GUEST_OWNER;
   const { busy, slow, error, start } = useCreateBoard({ owner });

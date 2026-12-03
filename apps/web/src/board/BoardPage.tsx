@@ -50,6 +50,9 @@ import {
 } from "../ui/icons";
 import { UserMark } from "../ui/UserMark";
 import { PresencePanel } from "./PresencePanel";
+import { UiPeriodPill } from "./UiPeriodPill";
+import { useThemePeriod } from "../theme/ThemeClock";
+import { UI_PERIOD_EXPIRED_EVENT } from "../theme/uiPeriod";
 import { ShareDrawer } from "./ShareDrawer";
 import { exchangeShareSession, fetchShareSession, type ShareCapability } from "./shareSessionApi";
 import { CopyBoardDialog } from "./CopyBoardDialog";
@@ -63,11 +66,17 @@ import {
 import { createBoardStore, type BoardStore, type BoardStoreSnapshot } from "./createBoardStore";
 import { loadBoardScene, type BoardScene } from "./loadScene";
 import { measureVisibleCanvas, sceneBounds, useFitViewportOnResize } from "./fitViewport";
+import { clearBoardUiSnapshot, readBoardUiSnapshot } from "./uiSnapshot";
 import { exportBoard } from "./exportBoard";
 import type { ExportFormat } from "./exportPlan";
 import { resolveBackHref } from "./backTarget";
 import { buildCursorLabels } from "./cursorLabels";
 import { useImageUpload } from "./useImageUpload";
+import { insertEmojiAsset, insertEmojiPack, prepareEmojiUpload } from "../library/emoji/assets";
+import { assetOfId, listThemes } from "../library/emoji/themes";
+import { TEMPLATES } from "../library/templates";
+import { insertTemplates } from "../library/templates/insert";
+import { buildPacks } from "../library/page/libraryPageModel";
 import { precheckImageFile, uploadBoardAsset } from "../canvas/assetApi";
 
 /** 右侧属性列宽度（与 CSS 的 --wb-inspector-w 保持一致） */
@@ -227,8 +236,15 @@ export function BoardPage({ boardId }: { boardId: string }) {
     /** 文本/线性元素正在编辑：此时选区为空，但库仍会渲染属性面板 */
     editing: false,
   });
+  /**
+   * 从素材册/下载页返回时带回的界面快照：只在本次进板首帧应用一次。
+   * 有快照时属性面板按快照恢复（否则会先按全局偏好闪一下再被改掉）。
+   */
+  const [restoredUi] = useState(() => readBoardUiSnapshot(boardId));
   /** 右侧 272 列的折叠：收起后画布回到整宽，偏好写入 localStorage */
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(readInspectorCollapsed);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(() =>
+    restoredUi ? restoredUi.inspectorCollapsed : readInspectorCollapsed(),
+  );
   /** 轮询闭包里读最新的折叠态，避免把整个 interval 跟着状态重建 */
   const inspectorCollapsedRef = useRef(inspectorCollapsed);
   inspectorCollapsedRef.current = inspectorCollapsed;
@@ -639,6 +655,19 @@ export function BoardPage({ boardId }: { boardId: string }) {
     if (noticeTimerRef.current !== null) clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = setTimeout(() => setNotice(null), 4000);
   }, []);
+
+  /** 覆盖后的有效时辰：顶栏胶囊与本页画布读同一份，和首页真实时辰分开 */
+  const uiPeriod = useThemePeriod();
+
+  // 手动覆盖到期时 ThemeClock 已回自动，这里补一条一次性提示
+  useEffect(() => {
+    const onExpired = (event: Event) => {
+      const label = (event as CustomEvent<{ label?: string }>).detail?.label;
+      notify(label ? `已在 ${label} 恢复自动时辰` : "已恢复自动时辰");
+    };
+    window.addEventListener(UI_PERIOD_EXPIRED_EVENT, onExpired);
+    return () => window.removeEventListener(UI_PERIOD_EXPIRED_EVENT, onExpired);
+  }, [notify]);
 
   /**
    * 公共临时板「本次打开」：每次重新进入都换一个 openId；登录回跳沿用同一个。
@@ -1501,6 +1530,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
           onMemberContextMenu={openMemberMenu}
         />
 
+        <UiPeriodPill />
+
         <span className="wb-user-chip wb-board__status" data-testid="collab-status" data-status={status}>
           <span className={`wb-board__dot wb-board__dot--${statusTone}`} aria-hidden />
           <span className="wb-board__status-text">
@@ -1805,6 +1836,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         >
           <BoardCanvas
             initialElements={scene.elements}
+            period={uiPeriod}
             viewModeEnabled={readonly}
             shareToken={shareToken}
             onApiReady={(api, handle) => {
@@ -1816,13 +1848,85 @@ export function BoardPage({ boardId }: { boardId: string }) {
               if (window.__board) window.__board.ready = true;
               // 首帧快照：身份可能晚于画布就绪，captureFirstFrame 内部只放行一次
               captureFirstFrame();
+              /** 打开素材库侧栏；已经打开就不重复 toggle，免得返回时两条恢复逻辑互相抵消 */
+              const revealLibrary = () => {
+                const open = api.getAppState().openSidebar;
+                if (open && open.name === "default" && open.tab === "library") return;
+                api.toggleSidebar({ name: "default", tab: "library", force: true });
+              };
+              // 从素材册 / 素材下载页返回：还原离开前的侧栏开合（属性面板在挂载时已按快照恢复）
+              if (restoredUi) {
+                clearBoardUiSnapshot(boardId);
+                if (restoredUi.libraryOpen) window.setTimeout(revealLibrary, 420);
+              }
               // 从素材下载页 / 导入向导返回时，自动把素材库展开到「表情包」
               try {
                 if (sessionStorage.getItem("sakura:open-library") === "1") {
                   sessionStorage.removeItem("sakura:open-library");
-                  window.setTimeout(() => {
-                    api.toggleSidebar({ name: "default", tab: "library", force: true });
-                  }, 420);
+                  window.setTimeout(revealLibrary, 420);
+                }
+              } catch {
+                // storage 不可用时忽略
+              }
+              // 从素材库页面「插入到画板」返回：读一次待插入素材，复用侧栏同一条链路
+              try {
+                const pendingInsert = sessionStorage.getItem("sakura:library.insert");
+                if (pendingInsert) {
+                  sessionStorage.removeItem("sakura:library.insert");
+                  const asset = assetOfId(pendingInsert);
+                  if (asset) {
+                    window.setTimeout(() => {
+                      const run = async () => {
+                        if (canUpload) {
+                          const uploaded = await prepareEmojiUpload(asset, uploadEmojiImage);
+                          if (uploaded) return;
+                        }
+                        await insertEmojiAsset(api, canvasAreaRef, asset);
+                      };
+                      void run().catch((err) => {
+                        console.warn("[library] 插入素材失败", err);
+                        notify("素材插入失败，请重试");
+                      });
+                    }, 420);
+                  }
+                }
+              } catch {
+                // storage 不可用时忽略
+              }
+              // 从素材库页面「整包插入」返回：表情 / 贴纸落整包，工程模板按类别落模板
+              try {
+                const pendingPack = sessionStorage.getItem("sakura:library.insert.pack");
+                if (pendingPack) {
+                  sessionStorage.removeItem("sakura:library.insert.pack");
+                  const templateOnly = pendingPack.startsWith("template:");
+                  const pack = buildPacks(listThemes(), templateOnly ? TEMPLATES : []).find(
+                    (item) => item.id === pendingPack,
+                  );
+                  if (pack) {
+                    window.setTimeout(() => {
+                      const run = async () => {
+                        if (pack.kind === "template") {
+                          const inserted = insertTemplates(api, canvasAreaRef, pack.templates);
+                          notify(
+                            inserted
+                              ? `已插入「${pack.name}」的 ${inserted} 个模板`
+                              : "模板插入失败，请重试",
+                          );
+                          return;
+                        }
+                        const inserted = await insertEmojiPack(api, canvasAreaRef, pack.assets);
+                        notify(
+                          inserted
+                            ? `已插入「${pack.name}」的 ${inserted} 张素材`
+                            : "素材插入失败，请重试",
+                        );
+                      };
+                      void run().catch((err) => {
+                        console.warn("[library] 整包插入失败", err);
+                        notify("整包插入失败，请重试");
+                      });
+                    }, 420);
+                  }
                 }
               } catch {
                 // storage 不可用时忽略

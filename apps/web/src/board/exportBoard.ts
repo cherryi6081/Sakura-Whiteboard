@@ -1,6 +1,7 @@
 import { exportToBlob, exportToSvg } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { fetchAssetAsDataUrl } from "../canvas/assetApi";
+import { canvasFileEntry, filesForStaticRender } from "../canvas/animatedGif";
 import {
   EXPORT_PADDING,
   FALLBACK_TITLE,
@@ -72,7 +73,7 @@ async function ensureImageFiles(
   for (const assetId of missing) {
     try {
       const { dataUrl, mime } = await fetchAssetAsDataUrl(assetId, shareToken);
-      api.addFiles([{ id: assetId, mimeType: mime, dataURL: dataUrl, created: Date.now() } as any]);
+      api.addFiles([canvasFileEntry({ id: assetId, mimeType: mime, dataURL: dataUrl, created: Date.now() }) as any]);
     } catch {
       // 缺图不阻断：导出照常进行，由调用方提示「部分图片未加载」
     }
@@ -169,7 +170,8 @@ export async function exportBoard(
       api.getAppState() as unknown as Record<string, any>,
       options.background,
     );
-    const files = api.getFiles();
+    // 动图在画布上注册的是透明占位，导出前换回真实 GIF 字节（静态导出取第一帧）
+    const files = filesForStaticRender(api.getFiles());
     const fileName = buildExportFileName(title || FALLBACK_TITLE, format);
 
     if (format === "png") {

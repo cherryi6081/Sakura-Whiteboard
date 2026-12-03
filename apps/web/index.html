@@ -11,6 +11,40 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <meta name="theme-color" content="#f7e9ef" />
+    <!-- 首帧引导：在 CSS / React 之前先按本机时钟与本地偏好写一次主题属性，
+         22:00 刷新不会先闪一帧白纸。真正的状态机仍在 src/theme/ThemeClock.tsx。 -->
+    <script>
+      (function () {
+        try {
+          var hour = new Date().getHours();
+          var auto = hour >= 5 && hour < 8 ? "dawn" : hour >= 8 && hour < 16 ? "day" : hour >= 16 && hour < 19 ? "dusk" : "night";
+          var ui = auto;
+          var raw = localStorage.getItem("sakura:ui-period:v1");
+          if (raw) {
+            var pref = JSON.parse(raw);
+            var periods = ["dawn", "day", "dusk", "night"];
+            if (
+              pref &&
+              pref.v === 1 &&
+              pref.mode === "manual" &&
+              periods.indexOf(pref.period) !== -1 &&
+              typeof pref.expiresAt === "number" &&
+              pref.expiresAt > Date.now()
+            ) {
+              ui = pref.period;
+            } else if (pref && pref.mode === "manual") {
+              localStorage.removeItem("sakura:ui-period:v1");
+            }
+          }
+          var root = document.documentElement;
+          root.dataset.period = auto;
+          root.dataset.uiPeriod = ui;
+          root.dataset.theme = ui === "night" ? "night" : "light";
+        } catch (error) {
+          /* storage 不可用：留给 React 按自动档处理 */
+        }
+      })();
+    </script>
     <title>Sakura · 实时协作白板</title>
   </head>
   <body style="margin: 0">

@@ -332,31 +332,60 @@
  * 必须放在 :root 之外——放进去会变成 :root 的后代选择器，匹配不到 <html> 自己。
  * ============================================================ */
 
-/* dawn / dusk：天空仍是浅色，只做纸面温度偏移；字色与白天完全一致 */
-:root[data-period="dawn"] {
-  --surface-page: #fbf8f8;
-  --surface-raised-hover: #fdfbfb;
-  --surface-sunken: #f5eff0;
+/* dawn / dusk：浅色纸的温度偏移。字色、主色与白天同源，只换纸、线与画布温度。
+   选择器用 data-ui-period（覆盖后的有效时辰），不是 data-period（真实时辰）：
+   手动覆盖要能改变应用页 chrome，但不改变首页天空。 */
+:root[data-ui-period="dawn"] {
+  --surface-page: #f4f8fc;
+  --surface-raised: #fbfdff;
+  --surface-raised-hover: #f7fbff;
+  --surface-sunken: #e9f0f8;
+  --line-soft: #dde7f2;
+  --line-strong: #8291a5;
+  --ink-strong: #2d3442;
+  --ink-muted: #566270;
+  --ink-faint: #667383;
+  --text-disabled: #94a1b1;
+  --canvas-bg: #fbfdff;
+  --canvas-grid: #e4eef7;
+  --scrim: rgba(40, 52, 70, 0.32);
+  --shadow-raised: 0 8px 22px rgba(48, 62, 84, 0.1);
+  --toast-bg: #2f3745;
 }
 
-:root[data-period="dusk"] {
-  --surface-page: #fcf7f4;
-  --surface-raised-hover: #fefaf7;
-  --surface-sunken: #f6efec;
-  --line-soft: #f0e6e1;
+:root[data-ui-period="dusk"] {
+  --surface-page: #fbf3ea;
+  --surface-raised: #fffaf4;
+  --surface-raised-hover: #fff6ec;
+  --surface-sunken: #f5e9dc;
+  --line-soft: #eedfd0;
+  --line-strong: #a08a76;
+  --ink-strong: #3b2f28;
+  --ink-muted: #6b5a4e;
+  --ink-faint: #7f6b5c;
+  --text-disabled: #a3907f;
+  --canvas-bg: #fdf8f1;
+  --canvas-grid: #f2e5d6;
+  --scrim: rgba(74, 52, 38, 0.34);
+  --shadow-raised: 0 8px 22px rgba(96, 68, 44, 0.11);
+  --toast-bg: #41332b;
 }
 
 /* night：唯一真正换板的一档。状态色的描边由 fg/bg 混出，不新增色相 */
 :root[data-theme="night"] {
+  /* 让滚动条、表单原生控件、Excalidraw 自己的深色件跟随深纸 */
+  color-scheme: dark;
   --surface-page: #131a2b;
   --surface-raised: #1c2438;
   --surface-raised-hover: #232d45;
   --surface-sunken: #0e1422;
   --line-soft: #2b3552;
   /* 画布外壳（.wb-board__canvas）的底色：白天是白纸，夜间必须跟随页面深底。
-     它只是 Excalidraw 白画布与右侧 272 列四周露出的背景；不覆盖的话，
-     属性面板/素材库上下各 16px 的内缩会露出白条。 */
-  --canvas-bg: var(--surface-page);
+     它只是 Excalidraw 反色画布与右侧 272 列四周露出的背景；不覆盖的话，
+     属性面板/素材库上下各 16px 的内缩会露出白条。 #101828 与库反色后的
+     静态画布亮度对齐，比页面底 #131a2b 再深一档。 */
+  --canvas-bg: #101828;
+  --canvas-grid: #1c2740;
   /* 控件边界（按钮/输入/胶囊）在深纸面上要够 3:1：旧的 #4e5b84 对
      --surface-raised 只有 2.32，和白天 --control-border 的 3.12 不对等。
      用 ink-faint 与深纸面按 62/38 混出 ≈3.1:1，不新增色相。 */
@@ -414,6 +443,27 @@
   --island-active-bg: var(--rose-100);
   --island-active-ink: var(--rose-700);
   --island-disabled: var(--text-disabled);
+}
+
+/* 晨 / 暮的浮岛别名：只换边线与选中底，浮岛表面继承根节点的四档表面色 */
+:root[data-ui-period="dawn"] .wb-island,
+:root[data-ui-period="dawn"] .wb-canvas .excalidraw .sidebar[data-wb-island],
+:root[data-ui-period="dawn"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] {
+  --island-border: #dde7f2;
+  --island-control: #8291a5;
+  --island-hover: #eef5fc;
+  --island-active-bg: #f1e5eb;
+  --island-active-ink: #8e4568;
+}
+
+:root[data-ui-period="dusk"] .wb-island,
+:root[data-ui-period="dusk"] .wb-canvas .excalidraw .sidebar[data-wb-island],
+:root[data-ui-period="dusk"] .wb-canvas .excalidraw .App-menu__left[data-wb-island] {
+  --island-border: #eedfd0;
+  --island-control: #a08a76;
+  --island-hover: #faf0e6;
+  --island-active-bg: #f6e2e2;
+  --island-active-ink: #8e4568;
 }
 
 :root[data-theme="night"] .wb-island,

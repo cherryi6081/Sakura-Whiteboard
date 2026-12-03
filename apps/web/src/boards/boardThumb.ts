@@ -1,5 +1,6 @@
 import { exportToSvg, getCommonBounds } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
+import { filesForStaticRender } from "../canvas/animatedGif";
 import { deleteBoardThumb, readAllBoardThumbs, readBoardThumb, writeBoardThumb } from "../store/cacheDb";
 import {
   THUMB_ASPECT,
@@ -123,7 +124,7 @@ async function captureBoardThumbNow(
     // 框外的部分自然被裁掉，框内的留白和相对位置原样保留。
     const svg = await exportToSvg({
       elements: live as never,
-      files: api.getFiles(),
+      files: filesForStaticRender(api.getFiles()),
       appState: {
         ...api.getAppState(),
         exportBackground: true,

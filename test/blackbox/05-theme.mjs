@@ -24,6 +24,7 @@ async function readTheme(page) {
     const style = getComputedStyle(root);
     return {
       period: root.dataset.period ?? null,
+      uiPeriod: root.dataset.uiPeriod ?? null,
       theme: root.dataset.theme ?? null,
       shift: root.dataset.themeShift !== undefined,
       surfacePage: style.getPropertyValue("--surface-page").trim(),
@@ -51,7 +52,7 @@ async function main() {
       for (const [time, period, theme] of cases) {
         const session = await openWithClock(browser, user.api.sessionCookie, AT(time));
         const state = await readTheme(session.page);
-        eq([state.period, state.theme], [period, theme], `${time} 档位`);
+        eq([state.period, state.uiPeriod, state.theme], [period, period, theme], `${time} 档位`);
         eq(state.shift, false, `${time} 初始不应有 shift 窗口`);
         if (time === "22:00") {
           await session.page.screenshot({ path: screenshotPath("theme-night-boards") });
@@ -142,7 +143,27 @@ async function main() {
       await session.context.close();
     });
 
-    await test("夜间 Excalidraw 仍为白底岛", async () => {
+    await test("编辑页四档：data-ui-period 与纸色 token 跟随", async () => {
+      const cases = [
+        ["06:30", "dawn", "#f4f8fc"],
+        ["10:00", "day", "#fbf7f9"],
+        ["18:30", "dusk", "#fbf3ea"],
+        ["22:00", "night", "#131a2b"],
+      ];
+      for (const [time, period, surface] of cases) {
+        const session = await openWithClock(browser, user.api.sessionCookie, AT(time));
+        const page = session.page;
+        await page.goto(`${WEB}/board/${boardId}`, { waitUntil: "networkidle2" });
+        await page.waitForSelector(".excalidraw", { timeout: 25_000 });
+        await sleep(900);
+        const state = await readTheme(page);
+        eq([state.period, state.uiPeriod], [period, period], `${time} 编辑页时辰`);
+        eq(state.surfacePage.toLowerCase(), surface, `${time} 编辑页纸色`);
+        await session.context.close();
+      }
+    });
+
+    await test("夜间 Excalidraw 换成深色画布，导出仍白底", async () => {
       const session = await openWithClock(browser, user.api.sessionCookie, AT("22:00"));
       const page = session.page;
       await page.goto(`${WEB}/board/${boardId}`, { waitUntil: "networkidle2" });
@@ -150,10 +171,57 @@ async function main() {
       await sleep(1500);
       const state = await readTheme(page);
       eq(state.theme, "night", "编辑器夜间 data-theme");
-      const color = await dominantColor(page, ".excalidraw");
+      const dark = await page.evaluate(() =>
+        document.querySelector(".excalidraw")?.classList.contains("theme--dark") ?? false,
+      );
+      assert(dark, "Excalidraw 应处于 theme--dark");
+      const color = await dominantColor(page, ".excalidraw canvas.excalidraw__canvas.static");
       const [r, g, b] = color.split(",").map(Number);
-      assert(r >= 245 && g >= 245 && b >= 245, `画布主色应接近白：${color}`);
+      assert(r < 80 && g < 80 && b < 80, `画布主色应为深色：${color}`);
       await page.screenshot({ path: screenshotPath("theme-night-excalidraw") });
+      await session.context.close();
+    });
+
+    await test("手动覆盖：立即生效、刷新保留、到期回自动", async () => {
+      const session = await openWithClock(browser, user.api.sessionCookie, AT("10:00"));
+      const page = session.page;
+      await page.goto(`${WEB}/board/${boardId}`, { waitUntil: "networkidle2" });
+      await page.waitForSelector(".excalidraw", { timeout: 25_000 });
+      await sleep(900);
+      eq((await readTheme(page)).uiPeriod, "day", "初始为自动昼");
+
+      await page.click('[data-testid="period-pill"]');
+      await page.waitForSelector('[data-testid="period-option-night"]', { timeout: 3000 });
+      await page.click('[data-testid="period-option-night"]');
+      await sleep(400);
+      const manual = await readTheme(page);
+      eq(
+        [manual.period, manual.uiPeriod, manual.theme],
+        ["day", "night", "night"],
+        "手动夜只改有效时辰，不改变真实时辰",
+      );
+      const stored = await page.evaluate(() =>
+        JSON.parse(localStorage.getItem("sakura:ui-period:v1")),
+      );
+      eq(stored.mode, "manual", "写入手动模式");
+      assert(stored.expiresAt > Date.now(), "有效期应在未来");
+
+      await page.reload({ waitUntil: "networkidle2" });
+      await page.waitForSelector(".excalidraw", { timeout: 25_000 });
+      await sleep(900);
+      eq((await readTheme(page)).uiPeriod, "night", "刷新后保留手动夜");
+
+      await page.evaluate(() => {
+        const pref = JSON.parse(localStorage.getItem("sakura:ui-period:v1"));
+        pref.expiresAt = Date.now() - 1000;
+        localStorage.setItem("sakura:ui-period:v1", JSON.stringify(pref));
+      });
+      await page.reload({ waitUntil: "networkidle2" });
+      await page.waitForSelector(".excalidraw", { timeout: 25_000 });
+      await sleep(900);
+      eq((await readTheme(page)).uiPeriod, "day", "到期后回到自动");
+      const cleared = await page.evaluate(() => localStorage.getItem("sakura:ui-period:v1"));
+      eq(cleared, null, "到期清掉本机偏好");
       await session.context.close();
     });
     await test("空间设置下拉：自绘外壳随主题换色，尺寸不变、对比度 ≥ 4.5", async () => {
