@@ -19,6 +19,8 @@ import { assetsRouter } from './routes/assets.js';
 import { avatarRouter } from './routes/avatar.js';
 import { trashRouter } from './routes/trash.js';
 import { spacesRouter } from './routes/spaces.js';
+import { libraryThemesRouter } from './routes/libraryThemes.js';
+import { libraryPacksRouter } from './routes/libraryPacks.js';
 import { attachIdentity } from '../auth/identity.js';
 import { errorHandler, notFound } from './middlewares/error.js';
 import { securityHeaders } from './middlewares/securityHeaders.js';
@@ -73,6 +75,8 @@ export function createApp() {
   // 必须在 boardsRouter 之前：/boards/trash 不能被 /boards/:id 抢先解析
   app.use('/api', trashRouter);
   app.use('/api', spacesRouter);
+  app.use('/api', libraryThemesRouter);
+  app.use('/api', libraryPacksRouter);
   app.use('/api', boardsRouter);
 
   mountWeb(app);

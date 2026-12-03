@@ -49,13 +49,18 @@ function ownershipBlocked(spaces: OwnedTeamSpace[]): AppError | null {
   );
 }
 
-/** 该用户白板上的图片对象键（行随白板级联删除，文件需要单独清）。 */
+/** 该用户白板图片与公开素材包图片的对象键（行随账号级联删除，文件需要单独清）。 */
 async function storageKeysOfOwnedBoards(userId: string): Promise<string[]> {
   const { rows } = await pool.query<{ storage_key: string }>(
     `select a.storage_key
        from assets a
        join boards b on b.id = a.board_id
-      where b.owner_id = $1`,
+      where b.owner_id = $1
+     union all
+     select lpa.storage_key
+       from library_pack_assets lpa
+       join library_packs lp on lp.id = lpa.pack_id
+      where lp.owner_id = $1 and lpa.storage_key is not null`,
     [userId],
   );
   return rows.map((row) => row.storage_key);

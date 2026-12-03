@@ -19,7 +19,7 @@ import { storageDrivers, type StorageDriverName } from '../infra/storage.js';
  *   4. 稳定后加 `--delete-source` 再跑一次清理本地副本
  */
 
-type Kind = 'asset' | 'thumbnail' | 'avatar';
+type Kind = 'asset' | 'thumbnail' | 'avatar' | 'library';
 type Candidate = { key: string; kind: Kind };
 
 const args = process.argv.slice(2);
@@ -60,7 +60,9 @@ async function collectCandidates(): Promise<{ items: Candidate[]; warnings: stri
   const { rows: assetRows } = await pool.query<{ key: string; kind: Kind }>(
     `select storage_key as key, 'asset' as kind from assets where purged_at is null
      union
-     select b.id || '/thumbnail' as key, 'thumbnail' as kind from boards b where b.thumbnail_url is not null`,
+     select b.id || '/thumbnail' as key, 'thumbnail' as kind from boards b where b.thumbnail_url is not null
+     union
+     select storage_key as key, 'library' as kind from library_pack_assets where storage_key is not null`,
   );
   const { rows: avatarRows } = await pool.query<{ avatar_url: string }>(
     'select avatar_url from users where avatar_url is not null',

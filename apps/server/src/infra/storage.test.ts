@@ -17,10 +17,15 @@ beforeAll(async () => {
 });
 
 describe('存储 key 校验', () => {
-  it('允许图片资产 / 缩略图 / 头像三种固定形状', () => {
+  it('允许图片资产 / 缩略图 / 头像 / 公开素材包四种固定形状', () => {
     expect(storageModule.isValidStorageKey(`AbC123xyz_-9/${'a'.repeat(64)}`)).toBe(true);
     expect(storageModule.isValidStorageKey('AbC123xyz_-9/thumbnail')).toBe(true);
     expect(storageModule.isValidStorageKey('avatars/3f2504e0-4f89-11d3-9a0c-0305e82c3301.png')).toBe(true);
+    expect(
+      storageModule.isValidStorageKey(
+        `library/3f2504e0-4f89-11d3-9a0c-0305e82c3301/12-${'a'.repeat(64)}.webp`,
+      ),
+    ).toBe(true);
   });
 
   it('拒绝路径穿越、绝对路径与未登记形状', () => {

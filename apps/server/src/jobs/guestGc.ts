@@ -8,6 +8,10 @@ import {
   GUEST_CLEANUP_HOUR,
   GUEST_CLEANUP_MINUTE,
 } from '../domain/retention.js';
+import {
+  countExpiredGuestLibraryThemes,
+  purgeExpiredGuestLibraryThemes,
+} from '../domain/libraryThemes.js';
 import { startDailyJob } from './dailySchedule.js';
 import { withJobLock } from './jobLock.js';
 import { hasRunToday, markRunCompleted } from './jobRuns.js';
@@ -60,12 +64,15 @@ export type GuestGcSummary = {
   generatedAt: string;
   expiredBoards: { count: number; sample: ExpiredBoard[] };
   pendingPurgeBoards: { count: number; sample: ExpiredBoard[] };
+  /** 到期待删的游客「添加到内置」记录 */
+  expiredLibraryThemes: { count: number };
   applied: boolean;
   applyResults: null | {
     softDeleted: number;
     hardDeleted: number;
     objectsDeleted: number;
     objectFailures: ObjectFailure[];
+    libraryThemesDeleted: number;
   };
 };
 
@@ -222,6 +229,8 @@ export async function runGuestGc(options: GuestGcOptions = {}): Promise<GuestGcS
   const pendingCount = await countBoards(pendingWhere, [purgeDelayDays]);
   const expiredSample = await sampleBoards(expiredWhere, [retentionDays], 50);
   const pendingSample = await sampleBoards(pendingWhere, [purgeDelayDays], 50);
+  // 游客「添加到内置」与游客板同一保留期：到期后一并清掉
+  const expiredLibraryThemeCount = await countExpiredGuestLibraryThemes();
 
   const summary: GuestGcSummary = {
     mode: apply ? 'apply' : 'dry-run',
@@ -231,6 +240,7 @@ export async function runGuestGc(options: GuestGcOptions = {}): Promise<GuestGcS
     generatedAt: new Date().toISOString(),
     expiredBoards: { count: expiredCount, sample: expiredSample },
     pendingPurgeBoards: { count: pendingCount, sample: pendingSample },
+    expiredLibraryThemes: { count: expiredLibraryThemeCount },
     applied: false,
     applyResults: null,
   };
@@ -239,12 +249,14 @@ export async function runGuestGc(options: GuestGcOptions = {}): Promise<GuestGcS
 
   const softDeleted = await softDeleteExpiredGuestBoards(retentionDays, batchSize);
   const purged = await purgeExpiredGuestBoards(purgeDelayDays, batchSize);
+  const libraryThemesDeleted = await purgeExpiredGuestLibraryThemes();
   summary.applied = true;
   summary.applyResults = {
     softDeleted,
     hardDeleted: purged.hardDeleted,
     objectsDeleted: purged.objectsDeleted,
     objectFailures: purged.objectFailures,
+    libraryThemesDeleted,
   };
   return summary;
 }
@@ -270,6 +282,7 @@ export function startGuestGc(): () => void {
           hardDeleted: summary.applyResults?.hardDeleted ?? 0,
           objectsDeleted: summary.applyResults?.objectsDeleted ?? 0,
           objectFailures: summary.applyResults?.objectFailures.length ?? 0,
+          libraryThemesDeleted: summary.applyResults?.libraryThemesDeleted ?? 0,
           retentionDays: summary.retentionDays,
           purgeDelayDays: summary.purgeDelayDays,
         },
@@ -307,12 +320,14 @@ if (isDirectRun) {
         const result = summary.applyResults!;
         console.log(
           `\n[guest-gc] apply：软删 ${result.softDeleted} 块、硬删 ${result.hardDeleted} 块、删除对象 ${result.objectsDeleted} 个，` +
+            `删除游客内置记录 ${result.libraryThemesDeleted} 条，` +
             `对象删除失败 ${result.objectFailures.length} 个（由 storage:audit 报告）。`,
         );
       } else {
         console.log(
           `\n[guest-gc] dry-run：待软删 ${summary.expiredBoards.count} 块（超 ${summary.retentionDays} 天未编辑），` +
-            `待硬删 ${summary.pendingPurgeBoards.count} 块（软删满 ${summary.purgeDelayDays} 天）。未删除任何数据。`,
+            `待硬删 ${summary.pendingPurgeBoards.count} 块（软删满 ${summary.purgeDelayDays} 天），` +
+            `待清理游客内置记录 ${summary.expiredLibraryThemes.count} 条。未删除任何数据。`,
         );
       }
     })

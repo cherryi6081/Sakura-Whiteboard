@@ -88,6 +88,21 @@ async function collectReferencedObjects(): Promise<CollectedReferences> {
     }
   }
 
+  // 用户公开素材包的图片：对象键与库内行一一对应
+  const { rows: libraryRows } = await pool.query<{ key: string; size_bytes: number | string | null }>(
+    `select storage_key as key, bytes as size_bytes
+       from library_pack_assets
+      where storage_key is not null
+      order by pack_id, seq`,
+  );
+  for (const row of libraryRows) {
+    referenced.push({
+      key: row.key,
+      kind: 'library',
+      sizeBytes: row.size_bytes == null ? null : Number(row.size_bytes),
+    });
+  }
+
   return { referenced, warnings };
 }
 

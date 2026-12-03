@@ -50,11 +50,17 @@ export type StorageAuditReport = {
   sizeMismatch: { total: number; sample: AuditEntry[] };
 };
 
-const emptyKindCounts = (): Record<StorageKeyKind, number> => ({ asset: 0, thumbnail: 0, avatar: 0 });
+const emptyKindCounts = (): Record<StorageKeyKind, number> => ({
+  asset: 0,
+  thumbnail: 0,
+  avatar: 0,
+  library: 0,
+});
 const emptyOrphanKindCounts = (): Record<StorageKeyKind | 'unknown', number> => ({
   asset: 0,
   thumbnail: 0,
   avatar: 0,
+  library: 0,
   unknown: 0,
 });
 
