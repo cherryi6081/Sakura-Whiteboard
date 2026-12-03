@@ -21,6 +21,10 @@ apps/server/.storage/
 .spike/
 .trae/
 _preview/
+_evidence/
+screenshots/
+.screenshots/
+backups/
 /_*.png
 /.tmp-*
 
