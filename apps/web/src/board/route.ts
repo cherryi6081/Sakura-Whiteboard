@@ -18,6 +18,7 @@ export type BoardRoute =
   | { kind: "join"; token: string }
   | { kind: "philosophy" }
   | { kind: "usage" }
+  | { kind: "library"; from: string | null }
   | { kind: "library-downloads"; from: string | null }
   | { kind: "index" };
 
@@ -74,6 +75,11 @@ export function parseBoardRoute(pathname: string, search = ""): BoardRoute {
   if (/^\/library\/downloads\/?$/.test(pathname)) {
     const params = new URLSearchParams(search);
     return { kind: "library-downloads", from: sanitizeReturnTo(params.get("from")) };
+  }
+  // 素材库独立页：`from` 只接受站内白名单路径，回到来源画板
+  if (/^\/library\/?$/.test(pathname)) {
+    const params = new URLSearchParams(search);
+    return { kind: "library", from: sanitizeReturnTo(params.get("from")) };
   }
   // `/spike` 与历史入口 `/?board=xxx` 都进 M2 前置验证页（boardId 同样来自地址栏）
   if (/^\/spike\/?$/.test(pathname) || new URLSearchParams(search).has("board")) {

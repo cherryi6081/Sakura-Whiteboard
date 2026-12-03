@@ -6,17 +6,20 @@
  * 同一句引导语并展开，支持插入与下载原图。
  */
 import { useEffect, useRef, useState } from "react";
-import type { RefObject } from "react";
+import type { ReactNode, RefObject } from "react";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import {
-  downloadEmojiAsset,
   insertEmojiAsset,
   insertEmojiPack,
   PACK_INSERT_LIMIT,
   prepareEmojiUpload,
   type EmojiUploader,
 } from "./assets";
-import { formatMB, listThemes, themeOfSlug } from "./themes";
+import { formatMB, isHandbookCategoryTheme, listThemes, themeOfSlug } from "./themes";
+import { isHandbookTheme, warmHandbookTheme } from "./handbook";
+import { isThemeNew, removeInstalledCatalogTheme } from "../installedCatalog";
+import { removeExtraTheme } from "./registry";
+import { deleteAssets, thumbCacheKey } from "./store";
 import { useEmojiOriginal, useEmojiThumb } from "./useEmojiThumb";
 import type { EmojiAsset, EmojiTheme } from "./types";
 
@@ -26,6 +29,8 @@ type Props = {
   /** 登录且可编辑：插入走上传链路，刷新/协作后仍可见 */
   canPersist: boolean;
   uploadEmoji?: EmojiUploader;
+  /** 当前类别：表情包 / 手账素材，决定一级列表里显示哪些主题 */
+  category?: "emoji" | "handbook";
   topicSlug: string | null;
   assetId: string | null;
   onOpenTheme: (slug: string) => void;
@@ -35,6 +40,75 @@ type Props = {
   onImport: () => void;
   onDownloads: () => void;
 };
+
+/** 包详情预览底衬：light = 现状白纸板，dark = 深色棋盘（浅色素材才看得清） */
+type PreviewBacking = "light" | "dark";
+
+const BACKING_KEY = "sakura:emoji-pack-preview-backing:v1";
+
+function readBackingMap(): Record<string, PreviewBacking> {
+  try {
+    const raw = window.localStorage.getItem(BACKING_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, PreviewBacking>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBackingMap(map: Record<string, PreviewBacking>) {
+  try {
+    window.localStorage.setItem(BACKING_KEY, JSON.stringify(map));
+  } catch {
+    /* 隐私模式下写不进去时只影响记忆，不影响本次会话 */
+  }
+}
+
+const IconSun = () => (
+  <svg viewBox="0 0 20 20" aria-hidden="true">
+    <circle cx="10" cy="10" r="3.4" />
+    <path d="M10 2.4v1.8M10 15.8v1.8M2.4 10h1.8M15.8 10h1.8M4.6 4.6l1.3 1.3M14.1 14.1l1.3 1.3M15.4 4.6l-1.3 1.3M5.9 14.1l-1.3 1.3" />
+  </svg>
+);
+const IconMoon = () => (
+  <svg viewBox="0 0 20 20" aria-hidden="true">
+    <path d="M15.6 12.4A5.9 5.9 0 0 1 7.6 4.4a6 6 0 1 0 8 8Z" />
+  </svg>
+);
+
+/**
+ * 网格下方的尺寸摘要：同一尺寸直接显示，多尺寸只给种类数，
+ * 完整清单放进 title 提示，避免把几十种尺寸铺成一行长文本。
+ */
+function dimsLabelOf(theme: EmojiTheme): string {
+  const dims = theme.dims.split(" / ").filter(Boolean);
+  if (dims.length === 0) return "尺寸未知";
+  if (dims.length === 1) return dims[0];
+  return `${dims.length} 种尺寸`;
+}
+
+function dimsHintOf(theme: EmojiTheme): string {
+  const dims = theme.dims.split(" / ").filter(Boolean);
+  if (dims.length <= 6) return dims.join(" / ");
+  return `${dims.length} 种尺寸：${dims.slice(0, 6).join(" / ")} …`;
+}
+
+/**
+ * 滚动区 + 固定提示条的外壳。
+ *
+ * 提示条必须放在滚动容器外面：放进 `.wb-emoji` 时它是 flex 子项，会被压缩到
+ * 10px 高、又被滚动区裁掉，只剩一条边；放在这里作为同级 flex 项，占固定高度，
+ * 不会被滚动或面板 overflow 裁切。
+ */
+function Shell({ children, notice }: { children: ReactNode; notice: string | null }) {
+  return (
+    <div className="wb-emoji-shell">
+      {children}
+      {notice ? <div className="wb-emoji-notice">{notice}</div> : null}
+    </div>
+  );
+}
 
 function FolderIcon() {
   return (
@@ -91,8 +165,6 @@ function EmojiCell({
     <button
       type="button"
       className="wb-emoji-cell"
-      data-name={asset.shortName}
-      title={asset.name}
       draggable
       onClick={handleClick}
       onDoubleClick={handleDoubleClick}
@@ -109,15 +181,27 @@ function EmojiCell({
   );
 }
 
-function ThemeCard({ theme, onOpen }: { theme: EmojiTheme; onOpen: () => void }) {
+function ThemeCard({
+  theme,
+  onOpen,
+  removable,
+  onRemove,
+}: {
+  theme: EmojiTheme;
+  onOpen: () => void;
+  removable?: boolean;
+  onRemove?: () => void;
+}) {
   return (
-    <button type="button" className="wb-emoji-topic" onClick={onOpen}>
+    <div className="wb-emoji-topicwrap">
+      <button type="button" className="wb-emoji-topic" onClick={onOpen}>
       <span className="wb-emoji-topic__cover">
         {theme.cover ? (
           <img src={`${import.meta.env.BASE_URL || "/"}${theme.cover}`} alt="" draggable={false} />
         ) : theme.assets[0] ? (
           <ThumbImage asset={theme.assets[0]} eager />
         ) : null}
+        {isThemeNew(theme) ? <span className="wb-emoji-topic__new">NEW</span> : null}
       </span>
       <span className="wb-emoji-topic__body">
         <b>
@@ -128,13 +212,22 @@ function ThemeCard({ theme, onOpen }: { theme: EmojiTheme; onOpen: () => void })
         <span className="wb-emoji-topic__meta">
           {theme.count} 张 · {theme.formats} · {formatMB(theme.bytes)}
           {theme.animated ? <i className="wb-emoji-gif">动图</i> : null}
-          {theme.source === "import" && theme.addedAt && Date.now() - theme.addedAt < 86_400_000 ? (
-            <i className="wb-emoji-gif is-new">刚导入</i>
-          ) : null}
         </span>
       </span>
       <span className="wb-emoji-topic__go">打开 ›</span>
-    </button>
+      </button>
+      {removable ? (
+        <button
+          type="button"
+          className="wb-emoji-topic__remove"
+          title={`移除「${theme.label}」整个主题`}
+          aria-label={`移除「${theme.label}」整个主题`}
+          onClick={onRemove}
+        >
+          移除
+        </button>
+      ) : null}
+    </div>
   );
 }
 
@@ -143,6 +236,7 @@ export function EmojiBrowser({
   rootRef,
   canPersist,
   uploadEmoji,
+  category = "emoji",
   topicSlug,
   assetId,
   onOpenTheme,
@@ -153,9 +247,24 @@ export function EmojiBrowser({
   onDownloads,
 }: Props) {
   const [notice, setNotice] = useState<string | null>(null);
+  /** 每个包的预览底衬偏好，localStorage 记住（key 为包 slug） */
+  const [backingMap, setBackingMap] = useState<Record<string, PreviewBacking>>(readBackingMap);
+  const toggleBacking = (id: string) => {
+    setBackingMap((prev) => {
+      const next = { ...prev };
+      if (next[id] === "dark") delete next[id];
+      else next[id] = "dark";
+      writeBackingMap(next);
+      return next;
+    });
+  };
   const [busy, setBusy] = useState(false);
-  const themes = listThemes();
+  const themes = listThemes().filter(
+    (item) => isHandbookCategoryTheme(item) === (category === "handbook"),
+  );
   const theme = themeOfSlug(topicSlug);
+  /** 面包屑根节点跟当前类别走，手账素材下不再显示「表情包」 */
+  const rootLabel = category === "handbook" ? "手账素材" : "表情包";
   const asset = theme && assetId ? theme.assets.find((item) => item.id === assetId) ?? null : null;
 
   useEffect(() => {
@@ -163,6 +272,23 @@ export function EmojiBrowser({
     const timer = window.setTimeout(() => setNotice(null), 2600);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  // 手账素材：打开主题时把原图补进 IndexedDB（已有则跳过），缩略图由网格按需生成
+  useEffect(() => {
+    const current = theme;
+    if (!isHandbookTheme(current) || !current) return undefined;
+    let alive = true;
+    void warmHandbookTheme(current, (done, total) => {
+      if (alive) setNotice(`正在缓存《${current.label}》原图 ${done}/${total}`);
+    })
+      .then(() => {
+        if (alive) setNotice(`《${current.label}》已缓存到本机`);
+      })
+      .catch((err) => console.warn("[handbook] 缓存中断", err));
+    return () => {
+      alive = false;
+    };
+  }, [theme?.slug]);
 
   const insertOne = (item: EmojiAsset) => {
     setNotice(`正在插入 ${item.name}…`);
@@ -231,6 +357,35 @@ export function EmojiBrowser({
     return done;
   };
 
+  /**
+   * 移除整个主题包：
+   * - 目录项（source === "catalog"）走服务端删除，游客删自己那条记录；
+   * - 本地导入（source === "import"）只删本机元数据与缓存，不涉及服务端；
+   * - 随应用提供的 builtin / download 不出现该入口，也不能移除。
+   */
+  const removePack = (pack: EmojiTheme, goBack = true) => {
+    if (pack.source !== "catalog" && pack.source !== "import") return;
+    if (!window.confirm(`从素材库移除「${pack.label}」整个主题？`)) return;
+    setBusy(true);
+    setNotice(`正在移除「${pack.label}」…`);
+    const job =
+      pack.source === "catalog"
+        ? removeInstalledCatalogTheme(pack.slug)
+        : Promise.resolve().then(() => {
+            removeExtraTheme(pack.slug);
+            return deleteAssets(pack.assets.flatMap((asset) => [asset.id, thumbCacheKey(asset)]));
+          });
+    void job
+      .then(() => {
+        setNotice(`已从素材库移除「${pack.label}」`);
+        if (goBack) onBackToThemes();
+      })
+      .catch((err) => {
+        setNotice(`移除失败：${err instanceof Error ? err.message : "未知错误"}`);
+      })
+      .finally(() => setBusy(false));
+  };
+
   const insertPack = (pack: EmojiTheme) => {
     if (!api) return;
     if (pack.count > PACK_INSERT_LIMIT) {
@@ -271,7 +426,8 @@ export function EmojiBrowser({
     const totalCount = themes.reduce((sum, item) => sum + item.count, 0);
     const totalBytes = themes.reduce((sum, item) => sum + item.bytes, 0);
     return (
-      <div className="wb-emoji">
+      <Shell notice={notice}>
+        <div className="wb-emoji">
         <div className="wb-emoji-label">
           <span>按主题分组</span>
           <span>
@@ -279,7 +435,13 @@ export function EmojiBrowser({
           </span>
         </div>
         {themes.map((item) => (
-          <ThemeCard key={item.slug} theme={item} onOpen={() => onOpenTheme(item.slug)} />
+          <ThemeCard
+            key={item.slug}
+            theme={item}
+            onOpen={() => onOpenTheme(item.slug)}
+            removable={item.source === "catalog" || item.source === "import"}
+            onRemove={() => removePack(item, false)}
+          />
         ))}
 
         <button type="button" className="wb-emoji-import" onClick={onImport}>
@@ -296,27 +458,28 @@ export function EmojiBrowser({
         <button type="button" className="wb-emoji-more" onClick={onDownloads}>
           <span className="wb-emoji-more__icon">＋</span>
           <span className="wb-emoji-more__body">
-            <b>获取更多表情包</b>
-            <span>去素材下载页挑选主题</span>
+            <b>查看主题总览</b>
+            <span>全部主题已内置，可查看来源与占用</span>
           </span>
           <span className="wb-emoji-more__go">前往 →</span>
         </button>
 
-        {notice ? <div className="wb-emoji-notice">{notice}</div> : null}
-      </div>
+        </div>
+      </Shell>
     );
   }
 
   /* ---------- 单张详情 ---------- */
   if (asset) {
     return (
-      <div className="wb-emoji">
+      <Shell notice={notice}>
+        <div className="wb-emoji" data-backing={backingMap[theme.slug] ?? "light"}>
         <div className="wb-emoji-crumb">
           <button type="button" className="wb-emoji-back" aria-label="返回主题网格" onClick={onBackToGrid}>
             ‹
           </button>
           <button type="button" className="wb-emoji-crumb-path" onClick={onBackToThemes}>
-            表情包<span className="sep">/</span>
+            {rootLabel}<span className="sep">/</span>
             {theme.label}
           </button>
           <span className="wb-emoji-crumb-count">/ {String(asset.seq).padStart(3, "0")}</span>
@@ -326,31 +489,42 @@ export function EmojiBrowser({
           asset={asset}
           onOpenAsset={onOpenAsset}
           onInsert={() => insertOne(asset)}
-          onDownload={() => {
-            void downloadEmojiAsset(asset).catch((err) =>
-              setNotice(`下载失败：${err instanceof Error ? err.message : "未知错误"}`),
-            );
-          }}
         />
-        {notice ? <div className="wb-emoji-notice">{notice}</div> : null}
-      </div>
+        </div>
+      </Shell>
     );
   }
 
   /* ---------- 二级：主题内网格 ---------- */
-  const hasMore = theme.count > 8;
-  const preview = theme.assets.slice(0, hasMore ? 7 : 8);
+  const backing = backingMap[theme.slug] ?? "light";
+  const hasMore = theme.count > 8;  const preview = theme.assets.slice(0, hasMore ? 7 : 8);
   return (
-    <div className="wb-emoji">
+    <Shell notice={notice}>
+      <div className="wb-emoji" data-backing={backing}>
       <div className="wb-emoji-crumb">
         <button type="button" className="wb-emoji-back" aria-label="返回主题列表" onClick={onBackToThemes}>
           ‹
         </button>
         <button type="button" className="wb-emoji-crumb-path" onClick={onBackToThemes}>
-          表情包<span className="sep">/</span>
+          {rootLabel}<span className="sep">/</span>
           <b>{theme.label}</b>
         </button>
+        {isThemeNew(theme) ? <span className="wb-emoji-newchip">NEW</span> : null}
         <span className="wb-emoji-crumb-count">{theme.count} 张</span>
+        <button
+          type="button"
+          className="wb-emoji-backing"
+          aria-pressed={backing === "dark"}
+          aria-label="切换这个包的预览底衬明暗"
+          title={
+            backing === "dark"
+              ? "预览底衬：深色棋盘（点击换回白底）"
+              : "预览底衬：白纸板（点击换深色棋盘）"
+          }
+          onClick={() => toggleBacking(theme.slug)}
+        >
+          {backing === "dark" ? <IconMoon /> : <IconSun />}
+        </button>
       </div>
 
       <p className="wb-emoji-lead">{theme.guide}</p>
@@ -374,14 +548,21 @@ export function EmojiBrowser({
         </div>
       </div>
 
-      <button type="button" className="wb-emoji-insert" disabled={busy} onClick={() => insertPack(theme)}>
-        ＋ 插入整包（{theme.count} 张）
-      </button>
+      <div className="wb-emoji-packactions">
+        <button type="button" className="wb-emoji-insert" disabled={busy} onClick={() => insertPack(theme)}>
+          ＋ 插入整包（{theme.count} 张）
+        </button>
+        {theme.source === "catalog" || theme.source === "import" ? (
+          <button type="button" className="wb-emoji-remove" disabled={busy} onClick={() => removePack(theme)}>
+            移除主题
+          </button>
+        ) : null}
+      </div>
       <div className="wb-emoji-note">
-        <span>
-          {theme.dims} · 透明底 · {formatMB(theme.bytes)}
+        <span className="wb-emoji-note__meta" title={dimsHintOf(theme)}>
+          {dimsLabelOf(theme)} · 透明底 · {formatMB(theme.bytes)}
         </span>
-        <span>按序号</span>
+        <span className="wb-emoji-note__sort">按序号</span>
       </div>
 
       <div className="wb-emoji-grid">
@@ -390,8 +571,8 @@ export function EmojiBrowser({
         ))}
       </div>
 
-      {notice ? <div className="wb-emoji-notice">{notice}</div> : null}
-    </div>
+      </div>
+    </Shell>
   );
 }
 
@@ -400,13 +581,11 @@ function EmojiDetail({
   asset,
   onOpenAsset,
   onInsert,
-  onDownload,
 }: {
   theme: EmojiTheme;
   asset: EmojiAsset;
   onOpenAsset: (id: string) => void;
   onInsert: () => void;
-  onDownload: () => void;
 }) {
   const url = useEmojiOriginal(asset);
   const siblings = theme.assets.slice(0, 8);
@@ -428,15 +607,7 @@ function EmojiDetail({
       <div className="wb-emoji-detail__spec">
         {asset.width}×{asset.height} · {asset.format.toUpperCase()}
         {asset.animated && asset.durationMs ? ` · ${(asset.durationMs / 1000).toFixed(2)}s` : ""} ·{" "}
-        {(asset.bytes / 1024).toFixed(1)} KB
-        {asset.source !== "builtin" && asset.sourcePath ? (
-          <>
-            <br />
-            源文件 {asset.sourcePath} · 透明底
-          </>
-        ) : (
-          <> · 透明底</>
-        )}
+        {(asset.bytes / 1024).toFixed(1)} KB · 透明底
       </div>
       <p className="wb-emoji-detail__guide">{theme.guideLong}</p>
       <div className="wb-emoji-tags">
@@ -449,9 +620,6 @@ function EmojiDetail({
       <div className="wb-emoji-detail__actions">
         <button type="button" className="wb-emoji-insert" onClick={onInsert}>
           插入画布
-        </button>
-        <button type="button" className="wb-emoji-secondary" onClick={onDownload}>
-          下载原图
         </button>
       </div>
       <div className="wb-emoji-detail__sep" />

@@ -1,0 +1,189 @@
+/**
+ * 素材库页面的纯数据层：把真实主题 / 模板聚合成「主题包」，并做包级搜索与排序。
+ *
+ * 页面只有包这一层：分类、搜索、排序都收窄包集合；素材只在包详情里出现。
+ */
+import { CAT_LABEL } from "../catalog";
+import { isHandbookCategorySlug } from "../emoji/categories";
+import type { EmojiAsset, EmojiTheme } from "../emoji/types";
+import type { Template, TemplateCat } from "../templates";
+import { templateBytes } from "../templates/files";
+
+export type PackKind = "emoji" | "sticker" | "template";
+export type PackScope = "all" | PackKind;
+export type PackSort = "updated" | "items" | "size";
+
+export type LibraryPack = {
+  id: string;
+  kind: PackKind;
+  kindLabel: string;
+  /** catalog：内置目录项；published：用户公开包；import：本机导入；template：内置模板 */
+  origin: "catalog" | "published" | "import" | "template";
+  /** 主题包 slug；模板包没有 */
+  slug?: string;
+  /** 服务端公开包 id（origin === "published"） */
+  remoteId?: string;
+  /** 发布者本机的导入 slug，用于「我的包」对齐公开状态 */
+  localSlug?: string;
+  /** 公开包被添加次数；仅 origin === "published" */
+  addCount?: number;
+  /** 自己的包公开状态 */
+  publishStatus?: "draft" | "published" | "unlisted";
+  /** 主题包添加时间（本地导入用；目录项以服务端时间为准） */
+  addedAt?: number;
+  name: string;
+  author: string;
+  description: string;
+  tags: string[];
+  formats: string;
+  animated: boolean;
+  count: number;
+  bytes: number;
+  updatedAt: number;
+  assets: EmojiAsset[];
+  templates: Template[];
+  /** 封面拼贴取前四张；不足时由渲染层循环补齐 */
+  coverAssets: EmojiAsset[];
+  coverTemplates: Template[];
+};
+
+const KIND_LABEL: Record<PackKind, string> = {
+  emoji: "表情包",
+  sticker: "手账素材",
+  template: "工程模板",
+};
+
+const BOARD_PATH = /^\/board\/[A-Za-z0-9_-]{12}\/?$/;
+
+/** `from` 是否指向可落图的画板（忽略 query / hash；与 route.ts 的 board 口径一致） */
+export function isBoardReturnPath(from: string | null): boolean {
+  if (!from) return false;
+  return BOARD_PATH.test(from.split(/[?#]/)[0] ?? "");
+}
+
+const pad = (seq: number) => String(seq).padStart(3, "0");
+
+function authorOf(theme: EmojiTheme): string {
+  if (theme.source === "catalog") return "Sakura 素材库";
+  if (theme.source === "import") return "本地导入";
+  if (theme.source === "download") return "站内下载";
+  return "Sakura 官方";
+}
+
+function themePack(theme: EmojiTheme): LibraryPack {
+  // 手账类别以 categories.ts 的白名单为准：粉色心跳 / 漫画音效 / 透明水晶
+  // 与后三批下载手账都在这里归到 sticker，不能只看 packId。
+  const kind: PackKind = isHandbookCategorySlug(theme.slug) ? "sticker" : "emoji";
+  return {
+    id: `${kind}:${theme.slug}`,
+    kind,
+    kindLabel: KIND_LABEL[kind],
+    origin: theme.source === "catalog" ? "catalog" : "import",
+    slug: theme.slug,
+    addedAt: theme.addedAt,
+    name: theme.label,
+    author: authorOf(theme),
+    description: theme.guideLong || theme.guide,
+    tags: theme.tags,
+    formats: theme.formats,
+    animated: theme.animated,
+    count: theme.count,
+    bytes: theme.bytes,
+    updatedAt: theme.addedAt ?? 0,
+    assets: theme.assets,
+    templates: [],
+    coverAssets: theme.assets.slice(0, 4),
+    coverTemplates: [],
+  };
+}
+
+function templatePack(cat: TemplateCat, templates: Template[]): LibraryPack {
+  const name = CAT_LABEL[cat];
+  const bytes = templates.reduce((sum, template) => sum + templateBytes(template), 0);
+  return {
+    id: `template:${cat}`,
+    kind: "template",
+    kindLabel: KIND_LABEL.template,
+    origin: "template",
+    name,
+    author: "Sakura 模板库",
+    description: `${name}场景的工程模板，共 ${templates.length} 个。整包下载为 SVG 文件，每个模板一个文件，可直接放进文档或二次编辑。`,
+    tags: [name, "工程模板", `${templates.length} 个模板`],
+    formats: "SVG",
+    animated: false,
+    count: templates.length,
+    bytes,
+    updatedAt: 0,
+    assets: [],
+    templates,
+    coverAssets: [],
+    coverTemplates: templates.slice(0, 4),
+  };
+}
+
+/** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包 */
+export function buildPacks(
+  themes: readonly EmojiTheme[],
+  templates: readonly Template[],
+): LibraryPack[] {
+  const packs = themes.map(themePack);
+  const cats: TemplateCat[] = [];
+  for (const template of templates) {
+    if (!cats.includes(template.cat)) cats.push(template.cat);
+  }
+  for (const cat of cats) {
+    packs.push(templatePack(cat, templates.filter((template) => template.cat === cat)));
+  }
+  return packs;
+}
+
+function themeText(pack: LibraryPack): string {
+  return [
+    pack.name,
+    pack.author,
+    pack.description,
+    pack.tags.join(" "),
+    pack.kindLabel,
+    ...pack.assets.map((asset) => `${asset.name} ${asset.shortName} ${asset.tags.join(" ")}`),
+    ...pack.assets.map((asset) => `${asset.format} ${pad(asset.seq)}`),
+    ...pack.templates.map((template) => `${template.name} ${template.slug} ${CAT_LABEL[template.cat]}`),
+  ]
+    .filter(Boolean)
+    .join("\n")
+    .toLowerCase();
+}
+
+export function matchesPack(pack: LibraryPack, query: string): boolean {
+  const q = query.trim().toLowerCase();
+  return !q || themeText(pack).includes(q);
+}
+
+export function countPacks(packs: readonly LibraryPack[], scope: PackScope): number {
+  return scope === "all" ? packs.length : packs.filter((pack) => pack.kind === scope).length;
+}
+
+function compare(sort: PackSort) {
+  if (sort === "items") {
+    return (a: LibraryPack, b: LibraryPack) =>
+      b.count - a.count || b.updatedAt - a.updatedAt || a.name.localeCompare(b.name, "zh-Hans-CN");
+  }
+  if (sort === "size") {
+    return (a: LibraryPack, b: LibraryPack) =>
+      a.bytes - b.bytes || b.count - a.count || a.name.localeCompare(b.name, "zh-Hans-CN");
+  }
+  return (a: LibraryPack, b: LibraryPack) =>
+    b.updatedAt - a.updatedAt || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name, "zh-Hans-CN");
+}
+
+/** 分类只筛包；搜索只筛包；排序只重排包 */
+export function filterPacks(
+  packs: readonly LibraryPack[],
+  scope: PackScope,
+  query: string,
+  sort: PackSort,
+): LibraryPack[] {
+  return packs
+    .filter((pack) => scope === "all" || pack.kind === scope)
+    .filter((pack) => matchesPack(pack, query))
+    .sort(compare(sort));
+}

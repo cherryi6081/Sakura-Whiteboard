@@ -67,6 +67,8 @@ const ZH: Record<string, string> = {
   // buttons
   "Copy link": "复制链接",
   "System mode": "跟随系统",
+  // 库自渲染的底部入口：文案改成「浏览更多素材」，跳转与样式不动
+  浏览素材库: "浏览更多素材",
 
   // errors
   "Couldn't save library to storage. Please save your library to a file locally to make sure you don't lose changes.":

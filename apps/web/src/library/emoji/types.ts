@@ -2,8 +2,11 @@
 
 export type EmojiFormat = "png" | "gif" | "webp" | "jpg";
 
-/** builtin 随应用打包；download 来自站内下载页；import 来自本地文件夹 */
-export type EmojiSource = "builtin" | "download" | "import";
+/**
+ * builtin 随应用打包并默认在侧栏；download 来自站内下载页；
+ * import 来自本地文件夹；catalog 是素材库目录项，添加后才进入侧栏。
+ */
+export type EmojiSource = "builtin" | "download" | "import" | "catalog";
 
 /** 生成清单里的原始字段；运行时再补显示名、来源路径等。 */
 export type EmojiAssetSeed = {
@@ -40,6 +43,8 @@ export type EmojiAsset = {
   sourcePath?: string;
   /** public 相对路径（内置）或 IndexedDB blob（导入/下载） */
   file?: string;
+  /** 服务端公开素材包的远程地址；优先于 file */
+  url?: string;
   format: EmojiFormat;
   width: number;
   height: number;
@@ -90,23 +95,4 @@ export type DownloadPackSeed = {
   folder: string;
   cover: string;
   assets: PackAssetSeed[];
-};
-
-export type DownloadPack = {
-  slug: string;
-  label: string;
-  short: string;
-  guide: string;
-  guideLong: string;
-  folder: string;
-  cover: string;
-  tags: string[];
-  assets: PackAssetSeed[];
-  count: number;
-  bytes: number;
-  formats: string;
-  dims: string;
-  packId: string;
-  version: string;
-  addedAt: number;
 };

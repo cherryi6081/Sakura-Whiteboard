@@ -1,12 +1,21 @@
 /**
- * 六个内置表情包主题：显示名、引导语、标签与素材清单。
+ * 内置表情包主题：显示名、引导语、标签与素材清单。
  *
- * 素材原图随应用打包（public/emoji/<slug>/NNN.png|gif），清单由真实文件生成；
- * 缩略图在首次浏览时从原图生成并缓存进 IndexedDB，localStorage 不存图片字节。
+ * 素材原图随应用打包（public/emoji/<slug>/NNN.png|gif，后三个主题在
+ * public/emoji-packs/<slug>/），清单由真实文件生成；缩略图在首次浏览时从原图
+ * 生成并缓存进 IndexedDB，localStorage 不存图片字节。
+ *
+ * 原先在下载页提供的 L423 / L445 / 透明水晶_30 三个包已改为内置主题，
+ * 与最初六个主题一起出现在素材库列表中。
  */
+import { isHandbookCategorySlug } from "./categories";
+import { DOWNLOAD_PACKS } from "./downloadPacks.generated";
+import { registerHandbookThemes } from "./handbook";
 import { BUILTIN_ASSETS, BUILTIN_THEME_STATS } from "./manifest.generated";
-import { getExtraThemes } from "./registry";
-import type { EmojiAsset, EmojiAssetSeed, EmojiTheme } from "./types";
+import { getExtraThemes, removeExtraTheme } from "./registry";
+import { installedCatalogThemes } from "../installedCatalog";
+import { deleteAssets, thumbCacheKey } from "./store";
+import type { DownloadPackSeed, EmojiAsset, EmojiAssetSeed, EmojiTheme } from "./types";
 
 type ThemeConfig = {
   slug: keyof typeof BUILTIN_THEME_STATS;
@@ -153,11 +162,139 @@ function buildTheme(config: ThemeConfig): EmojiTheme {
   };
 }
 
-export const BUILTIN_THEMES: EmojiTheme[] = CONFIG.map(buildTheme);
+/** 由下载包转为内置的三个主题：显示名、引导语与标签沿用原下载页文案 */
+type PackThemeConfig = {
+  slug: string;
+  label: string;
+  short: string;
+  guide: string;
+  guideLong: string;
+  tags: string[];
+};
 
-/** 全部主题：内置在前（后续导入/下载追加在入口之前） */
+const PACK_CONFIG: PackThemeConfig[] = [
+  {
+    slug: "pink",
+    label: "粉色心跳",
+    short: "心跳",
+    guide: "粉粉的涂鸦爱心：适合告白、撒娇和夸夸；甜度高的对话里用。",
+    guideLong:
+      "粉色涂鸦感的爱心和闪光。适合告白、撒娇、夸夸和节日祝福；想给普通对话加一点甜、又不想太隆重时用。",
+    tags: ["爱心", "告白", "甜", "装饰"],
+  },
+  {
+    slug: "manga",
+    label: "漫画音效",
+    short: "音效",
+    guide: "夸张的漫画音效：适合吐槽、惊讶和群里接话，情绪一次到位。",
+    guideLong:
+      "黑白的漫画拟声与感叹号。适合吐槽、惊讶、接梗和群里起哄；一句话配一张，情绪直接拉满。",
+    tags: ["音效", "吐槽", "惊讶", "漫画"],
+  },
+  {
+    slug: "crystal",
+    label: "透明水晶",
+    short: "水晶",
+    guide: "亮晶晶的装饰感：适合手账、贺卡和页面点缀，不抢主体。",
+    guideLong:
+      "通透的水晶与星星光点。适合手账、贺卡、封面点缀和留白处的小装饰；当配角比当主角更合适。",
+    tags: ["水晶", "闪光", "装饰", "手账"],
+  },
+];
+
+/**
+ * 「手账素材」类别：内置手账包（粉色心跳 / 漫画音效 / 透明水晶）与
+ * 2026-11-28 登记的三批手账（漫画眼特写 / 厨猫贴纸 / 复古女仆）都归入该类。
+ * 白名单维护在 categories.ts，避免页面数据层为了分类再引入 registry 副作用。
+ */
+export { isHandbookCategorySlug } from "./categories";
+
+export function isHandbookCategoryTheme(theme: EmojiTheme): boolean {
+  return isHandbookCategorySlug(theme.slug);
+}
+
+function buildPackTheme(seed: DownloadPackSeed, config: PackThemeConfig): EmojiTheme {
+  const assets = seed.assets.map<EmojiAsset>((item) => ({
+    id: `sakura.emoji.${seed.slug}.${seqText(item.seq)}`,
+    topic: seed.slug,
+    topicLabel: config.label,
+    topicShort: config.short,
+    topicGuide: config.guide,
+    seq: item.seq,
+    name: `${config.label} ${seqText(item.seq)}`,
+    shortName: `${config.short} ${seqText(item.seq)}`,
+    sourceFile: item.sourceFile,
+    sourcePath: `E:\\BaiduNetdiskDownload\\${seed.folder}\\${item.sourceFile}`,
+    file: item.file,
+    format: item.format,
+    width: item.width,
+    height: item.height,
+    bytes: item.bytes,
+    hash: item.hash,
+    frames: item.frames,
+    durationMs: item.durationMs,
+    animated: item.format === "gif",
+    tags: config.tags,
+    source: "builtin",
+    version: "1.0",
+  }));
+  const summary = summarize(assets);
+  return {
+    slug: seed.slug,
+    label: config.label,
+    short: config.short,
+    guide: config.guide,
+    guideLong: config.guideLong,
+    folder: seed.folder,
+    cover: seed.cover,
+    animated: assets.some((asset) => asset.animated),
+    tags: config.tags,
+    assets,
+    count: assets.length,
+    bytes: summary.bytes,
+    formats: summary.formats,
+    dims: summary.dims,
+    source: "builtin",
+    version: "1.0",
+  };
+}
+
+const PACK_THEMES: EmojiTheme[] = PACK_CONFIG.map((config) => {
+  const seed = DOWNLOAD_PACKS.find((item) => item.slug === config.slug);
+  if (!seed) throw new Error(`缺少主题包清单：${config.slug}`);
+  return buildPackTheme(seed, config);
+});
+
+export const BUILTIN_THEMES: EmojiTheme[] = [...CONFIG.map(buildTheme), ...PACK_THEMES];
+
+// 手账素材只登记元数据（localStorage）；原图在打开主题时再补进 IndexedDB
+try {
+  registerHandbookThemes();
+} catch (err) {
+  console.warn("[handbook] 主题登记失败", err);
+}
+
+// 旧版本把这三个主题当作下载包写入 extras；现已内置，清掉副本与 IndexedDB 缓存，
+// 避免同一批图既出现在内置列表又被 extras 重复计一次。
+for (const { slug } of PACK_CONFIG) {
+  const legacy = getExtraThemes().find((theme) => theme.slug === slug);
+  if (!legacy) continue;
+  removeExtraTheme(slug);
+  void deleteAssets(legacy.assets.flatMap((asset) => [asset.id, thumbCacheKey(asset)]));
+}
+
+/**
+ * 全部主题：内置在前，随后是当前身份已「添加到内置」的目录项，
+ * 最后是本地导入/下载的主题（同名时以目录项为准，避免重复）。
+ */
 export function listThemes(): EmojiTheme[] {
-  return [...BUILTIN_THEMES, ...getExtraThemes()];
+  const installed = installedCatalogThemes();
+  const installedSlugs = new Set(installed.map((theme) => theme.slug));
+  return [
+    ...BUILTIN_THEMES,
+    ...installed,
+    ...getExtraThemes().filter((theme) => !installedSlugs.has(theme.slug)),
+  ];
 }
 
 export function themeOfSlug(slug: string | null): EmojiTheme | null {

@@ -36,6 +36,8 @@ export type LibraryCategory = { id: string; label: string; prefixes?: string[] }
 export const LIBRARY_CATEGORIES: LibraryCategory[] = [
   { id: "eng", label: "模板", prefixes: ["sakura."] },
   { id: "emoji", label: "表情包", prefixes: ["sakura.emoji."] },
+  // L423 / L445 / 透明水晶_30 单独归到「手账素材」，不再混在表情包里
+  { id: "handbook", label: "手账素材" },
   { id: "mine", label: "我的素材" },
 ];
 

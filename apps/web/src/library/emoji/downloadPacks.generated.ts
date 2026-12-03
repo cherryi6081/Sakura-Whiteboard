@@ -1,4 +1,5 @@
-/* 由 scripts 一次性生成：站内素材下载页的三个真实主题包。 */
+/* 由 scripts 一次性生成：L423 / L445 / 透明水晶_30 三个主题包的素材清单。
+   这三个包已改为随应用内置（见 themes.ts），清单继续作为内置主题的数据源。 */
 import type { DownloadPackSeed } from "./types";
 
 export const DOWNLOAD_PACKS: DownloadPackSeed[] = [

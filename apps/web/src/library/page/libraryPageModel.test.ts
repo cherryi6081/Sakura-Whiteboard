@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import type { EmojiAsset, EmojiTheme } from "../emoji/types";
+import type { Template } from "../templates";
+import {
+  buildPacks,
+  countPacks,
+  filterPacks,
+  isBoardReturnPath,
+  matchesPack,
+} from "./libraryPageModel";
+
+function asset(id: string, options: Partial<EmojiAsset> = {}): EmojiAsset {
+  return {
+    id,
+    topic: "demo",
+    topicLabel: "演示主题",
+    topicShort: "演示",
+    topicGuide: "",
+    seq: 1,
+    name: id,
+    shortName: id,
+    sourceFile: id,
+    format: "png",
+    width: 360,
+    height: 360,
+    bytes: 1024,
+    hash: id,
+    frames: 1,
+    durationMs: 0,
+    animated: false,
+    tags: [],
+    source: "builtin",
+    ...options,
+  };
+}
+
+function theme(
+  slug: string,
+  label: string,
+  assets: EmojiAsset[],
+  options: Partial<EmojiTheme> = {},
+): EmojiTheme {
+  return {
+    slug,
+    label,
+    short: label,
+    guide: `${label}的引导语`,
+    guideLong: "",
+    folder: slug,
+    animated: assets.some((item) => item.animated),
+    tags: [`${label}标签`],
+    assets,
+    count: assets.length,
+    bytes: assets.reduce((sum, item) => sum + item.bytes, 0),
+    formats: "PNG",
+    dims: "360×360",
+    source: "builtin",
+    ...options,
+  };
+}
+
+function template(cat: Template["cat"], slug: string, name: string): Template {
+  return {
+    cat,
+    slug,
+    prio: "P0",
+    name,
+    build: () => [],
+  };
+}
+
+const themes = [
+  theme("hello", "奶油小狗", [asset("hello.a"), asset("hello.b")], { addedAt: 20 }),
+  theme("fluffy", "炸毛猫", [asset("fluffy.a")], { addedAt: 10 }),
+  // 内置手账包没有 packId，也必须归到手账素材
+  theme("pink", "粉色心跳", [asset("pink.a")], { addedAt: 15 }),
+  theme("manga-eyes", "漫画眼特写", [asset("manga.a")], {
+    addedAt: 5,
+    packId: "bundle.manga-eyes",
+    source: "download",
+  }),
+];
+
+const templates = [
+  template("se", "uml", "UML 类图"),
+  template("se", "flow", "流程图"),
+  template("se", "usecase", "用例图"),
+  template("pm", "gantt", "甘特图"),
+];
+
+const packs = buildPacks(themes, templates);
+
+describe("buildPacks", () => {
+  it("把表情包、手账素材与工程模板都聚合成包", () => {
+    expect(packs.map((pack) => pack.id)).toEqual([
+      "emoji:hello",
+      "emoji:fluffy",
+      "sticker:pink",
+      "sticker:manga-eyes",
+      "template:se",
+      "template:pm",
+    ]);
+    expect(packs[0]?.count).toBe(2);
+    expect(packs[2]?.kind).toBe("sticker");
+    expect(packs[4]?.count).toBe(3);
+    expect(packs[4]?.formats).toBe("SVG");
+  });
+
+  it("作者按真实来源标记", () => {
+    expect(packs[0]?.author).toBe("Sakura 官方");
+    expect(packs[3]?.author).toBe("站内下载");
+  });
+});
+
+describe("filterPacks", () => {
+  it("分类只在包之间筛选", () => {
+    expect(filterPacks(packs, "emoji", "", "updated").map((pack) => pack.id)).toEqual([
+      "emoji:hello",
+      "emoji:fluffy",
+    ]);
+    expect(filterPacks(packs, "template", "", "items").map((pack) => pack.id)).toEqual([
+      "template:se",
+      "template:pm",
+    ]);
+  });
+
+  it("搜索命中包名、作者或包内素材名", () => {
+    expect(filterPacks(packs, "all", "奶油", "updated").map((pack) => pack.id)).toEqual(["emoji:hello"]);
+    expect(filterPacks(packs, "all", "站内下载", "updated").map((pack) => pack.id)).toEqual([
+      "sticker:manga-eyes",
+    ]);
+    expect(filterPacks(packs, "all", "hello.a", "updated").map((pack) => pack.id)).toEqual([
+      "emoji:hello",
+    ]);
+    expect(filterPacks(packs, "all", "UML", "updated").map((pack) => pack.id)).toEqual(["template:se"]);
+  });
+
+  it("搜索与分类可以叠加，结果仍是包", () => {
+    expect(filterPacks(packs, "template", "甘特", "updated").map((pack) => pack.id)).toEqual([
+      "template:pm",
+    ]);
+    expect(filterPacks(packs, "emoji", "UML", "updated")).toEqual([]);
+  });
+
+  it("排序只重排包", () => {
+    expect(filterPacks(packs, "all", "", "updated")[0]?.id).toBe("emoji:hello");
+    expect(filterPacks(packs, "all", "", "items")[0]?.id).toBe("template:se");
+    const bySize = filterPacks(packs, "all", "", "size").map((pack) => pack.bytes);
+    expect(bySize).toEqual([...bySize].sort((a, b) => a - b));
+  });
+
+  it("matchesPack 对空关键词恒为真", () => {
+    expect(matchesPack(packs[0]!, "")).toBe(true);
+    expect(matchesPack(packs[0]!, "   ")).toBe(true);
+  });
+});
+
+describe("countPacks", () => {
+  it("分类计数按包计算", () => {
+    expect(countPacks(packs, "all")).toBe(6);
+    expect(countPacks(packs, "emoji")).toBe(2);
+    expect(countPacks(packs, "sticker")).toBe(2);
+    expect(countPacks(packs, "template")).toBe(2);
+  });
+});
+
+describe("isBoardReturnPath", () => {
+  it("只有 /board/<12 位> 才允许回板插入，分享参数不影响判断", () => {
+    expect(isBoardReturnPath("/board/pub_temp_001")).toBe(true);
+    expect(isBoardReturnPath("/board/pub_temp_001?share=1")).toBe(true);
+    expect(isBoardReturnPath("/board/pub_temp_001#c")).toBe(true);
+    expect(isBoardReturnPath("/boards")).toBe(false);
+    expect(isBoardReturnPath("/library?from=/board/pub_temp_001")).toBe(false);
+    expect(isBoardReturnPath(null)).toBe(false);
+  });
+});

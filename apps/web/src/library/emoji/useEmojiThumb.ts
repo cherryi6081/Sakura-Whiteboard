@@ -1,24 +1,34 @@
 import { useEffect, useRef, useState } from "react";
 import { cachedThumbUrl, originalUrlOf, thumbUrlOf } from "./assets";
+import { gifPlayback, type PlaybackHandle } from "./playback";
 import type { EmojiAsset } from "./types";
 
 /**
- * 缩略图懒加载：进入视口附近才生成/读取，避免打开 200 张主题时一次性解码。
- * eager=true 用于搜索列表、整包预览这类小批量场景。
+ * 素材预览图：
+ * - 静态图只取 128px 缩略图（进入视口附近才生成/读取）；
+ * - 动图在可视区域播放原始 GIF，滚出视口、页面隐藏或面板关闭时立刻卸下 src，
+ *   停止逐帧解码；同时播放的张数由 gifPlayback 限流。
+ *
+ * 动图播放前先显示缩略图（首帧）当占位，拿到原图后再换成 GIF，避免白块闪动。
  */
 export function useEmojiThumb(asset: EmojiAsset, eager = false) {
-  const [url, setUrl] = useState<string | null>(() => cachedThumbUrl(asset.id));
+  const [thumbUrl, setThumbUrl] = useState<string | null>(() => cachedThumbUrl(asset));
+  const [liveUrl, setLiveUrl] = useState<string | null>(null);
   const holderRef = useRef<HTMLSpanElement | null>(null);
+  const assetRef = useRef(asset);
+  assetRef.current = asset;
+  const assetId = asset.id;
+  const animated = asset.animated;
 
   useEffect(() => {
-    if (url) return;
+    if (thumbUrl) return undefined;
     let alive = true;
     const load = () => {
-      void thumbUrlOf(asset)
+      void thumbUrlOf(assetRef.current)
         .then((next) => {
-          if (alive) setUrl(next);
+          if (alive) setThumbUrl(next);
         })
-        .catch((err) => console.warn("[emoji] 缩略图加载失败", asset.id, err));
+        .catch((err) => console.warn("[emoji] 缩略图加载失败", assetId, err));
     };
 
     if (eager || typeof IntersectionObserver === "undefined") {
@@ -48,24 +58,134 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
       alive = false;
       observer.disconnect();
     };
-  }, [asset, eager, url]);
+  }, [assetId, asset.hash, eager, thumbUrl]);
 
-  return { url, holderRef };
+  useEffect(() => {
+    if (!animated) {
+      setLiveUrl(null);
+      return undefined;
+    }
+    const node = holderRef.current;
+    let dead = false;
+    let intersecting = typeof IntersectionObserver === "undefined";
+    let handle: PlaybackHandle | null = null;
+    let loading = false;
+
+    const stop = () => {
+      if (handle) {
+        handle.release();
+        handle = null;
+      }
+      loading = false;
+      setLiveUrl(null);
+    };
+
+    const start = () => {
+      if (dead || handle || loading) return;
+      if (!intersecting || document.visibilityState === "hidden") return;
+      loading = true;
+      // request 可能同步启动，handle 在回调里可能还没赋值，故用可选链
+      handle = gifPlayback.request(() => {
+        void originalUrlOf(assetRef.current)
+          .then((next) => {
+            if (dead || !handle) return;
+            if (!intersecting || document.visibilityState === "hidden") {
+              handle.release();
+              handle = null;
+              setLiveUrl(null);
+              return;
+            }
+            setLiveUrl(next);
+          })
+          .catch((err) => {
+            console.warn("[emoji] 动图预览加载失败", assetRef.current.id, err);
+            handle?.release();
+            handle = null;
+            setLiveUrl(null);
+          })
+          .finally(() => {
+            loading = false;
+          });
+      }, eager ? "high" : "normal");
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") stop();
+      else start();
+    };
+
+    let observer: IntersectionObserver | null = null;
+    if (node && typeof IntersectionObserver !== "undefined") {
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1];
+          if (!entry) return;
+          intersecting = entry.isIntersecting;
+          if (intersecting) start();
+          else stop();
+        },
+        { rootMargin: "96px" },
+      );
+      observer.observe(node);
+    } else {
+      intersecting = true;
+      start();
+    }
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      dead = true;
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
+      if (handle) {
+        handle.release();
+        handle = null;
+      }
+    };
+  }, [assetId, animated, eager]);
+
+  return { url: liveUrl ?? thumbUrl, holderRef };
 }
 
-/** 详情大图：GIF 直接播放原动图 */
+/** 详情大图：GIF 直接播放原动图；页面隐藏时卸下 src，避免后台继续解码 */
 export function useEmojiOriginal(asset: EmojiAsset) {
   const [url, setUrl] = useState<string | null>(null);
+  const assetRef = useRef(asset);
+  assetRef.current = asset;
+  const assetId = asset.id;
+  const animated = asset.animated;
+
   useEffect(() => {
     let alive = true;
-    void originalUrlOf(asset)
-      .then((next) => {
-        if (alive) setUrl(next);
-      })
-      .catch((err) => console.warn("[emoji] 原图加载失败", asset.id, err));
+    const load = () => {
+      void originalUrlOf(assetRef.current)
+        .then((next) => {
+          if (alive) setUrl(next);
+        })
+        .catch((err) => console.warn("[emoji] 原图加载失败", assetId, err));
+    };
+
+    if (!animated) {
+      load();
+      return () => {
+        alive = false;
+      };
+    }
+
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        setUrl(null);
+        return;
+      }
+      load();
+    };
+    onVisibility();
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       alive = false;
+      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [asset]);
+  }, [assetId, animated]);
+
   return url;
 }

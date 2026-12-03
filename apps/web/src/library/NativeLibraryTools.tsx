@@ -39,7 +39,9 @@ import {
   catalogEntryOfItem,
   DEFAULT_CATEGORY,
   LIBRARY_CATEGORIES,
+  type CatalogEntry,
 } from "./catalog";
+import { PALETTE } from "./spec";
 import { componentSlugsOfTemplate, templateNamesOfComponent } from "./map";
 import { seedItemId, type LibraryItem } from "./libraryItems";
 import { getKnownLibraryItems, subscribeLibrary } from "./persist";
@@ -49,9 +51,12 @@ import { EmojiImportWizard } from "./emoji/EmojiImportWizard";
 import { insertEmojiAsset, prepareEmojiUpload, type EmojiUploader } from "./emoji/assets";
 import { searchEmoji } from "./emoji/search";
 import { subscribeExtraThemes } from "./emoji/registry";
-import { assetOfId, formatMB, listThemes } from "./emoji/themes";
+import { loadInstalledThemes, subscribeInstalledThemes } from "./installedCatalog";
+import { assetOfId, formatMB, isHandbookCategorySlug, isHandbookCategoryTheme, listThemes } from "./emoji/themes";
 import { useEmojiThumb } from "./emoji/useEmojiThumb";
 import type { EmojiAsset, EmojiTheme } from "./emoji/types";
+import { parseBoardRoute } from "../board/route";
+import { saveBoardUiSnapshot } from "../board/uiSnapshot";
 import "./library.css";
 
 /** 数据未就绪时的兜底列表：只用于名称搜索与计数，不参与 DOM 映射 */
@@ -78,6 +83,63 @@ function textOf(item: LibraryItem): string {
     if (el.type === "text" && el.text) parts.push(el.text);
   }
   return parts.join("\n");
+}
+
+/** 拼接后去掉所有空白：Excalidraw 自动换行会把一个词拆成多段，拼回去才能对上目录里的原文 */
+const squashText = (value: string) => value.replace(/[\s\u3000]+/g, "").toLowerCase();
+
+const entryTextCache = new Map<string, string>();
+let templateByTextCache: Map<string, CatalogEntry> | null = null;
+
+function textSigOfEntry(entry: CatalogEntry): string {
+  const hit = entryTextCache.get(entry.id);
+  if (hit !== undefined) return hit;
+  let raw = "";
+  for (const el of entry.build(PALETTE.light) as Array<{
+    type?: string;
+    text?: string;
+    label?: { text?: string };
+  }>) {
+    if (el.type === "text" && el.text) raw += el.text;
+    if (el.label?.text) raw += el.label.text;
+  }
+  const sig = squashText(raw);
+  entryTextCache.set(entry.id, sig);
+  return sig;
+}
+
+/** 原生卡片里已经画出来的文字（与导出 SVG 同源），用来核对这张卡到底装的是哪张模板 */
+function textSigOfUnit(unit: HTMLElement): string {
+  const svg = unit.querySelector(".library-unit__dragger > svg") ?? unit.querySelector("svg");
+  if (!svg) return "";
+  return squashText(
+    Array.from(svg.querySelectorAll("text"))
+      .map((node) => node.textContent ?? "")
+      .join(""),
+  );
+}
+
+/**
+ * 「整张模板的全部文字」→ 模板条目。
+ *
+ * 索引一一对应只在一份数组时成立；一旦外来素材库混进 published，模板卡就会
+ * 按位置显示成别的条目。文字指纹是整张模板独有的（78 张两两不同），可用来
+ * 把卡片重新认回自己的模板，也让没有文字的图片素材不会冒充模板。
+ */
+function templateEntryByText(): Map<string, CatalogEntry> {
+  if (templateByTextCache) return templateByTextCache;
+  const map = new Map<string, CatalogEntry>();
+  const ambiguous = new Set<string>();
+  for (const entry of CATALOG) {
+    if (entry.kind !== "template") continue;
+    const sig = textSigOfEntry(entry);
+    if (!sig) continue;
+    if (map.has(sig)) ambiguous.add(sig);
+    else map.set(sig, entry);
+  }
+  for (const sig of ambiguous) map.delete(sig);
+  templateByTextCache = map;
+  return map;
 }
 
 /** 搜索口径：种子条目按目录中文名 / 类别 / 所属模板 / 文本，用户条目按「自建素材」+ 文本 */
@@ -180,6 +242,8 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
   const panel = host.parentElement;
   if (!panel) return;
   panel.classList.add("wb-libbar-on");
+  // 搜索态让注入条吃满面板高度（CSS 里原生网格容器同时让位）
+  panel.classList.toggle("wb-libbar-search", Boolean(state.query.trim()));
 
   // 侧栏根节点由库渲染，React 会重写 className；夜间配色作用域改用 dataset 标记，
   // 只翻这一块岛（画布/外壳不继承）。
@@ -202,6 +266,12 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
   const items = currentItems();
   const published = items.filter((item) => item.status === "published");
   const personal = items.filter((item) => item.status !== "published");
+  /** 条目 id → 它在 published 里的那一项：按文字认回模板后，点击/插入仍走正确的条目 */
+  const itemByEntryId = new Map<string, LibraryItem>();
+  for (const item of published) {
+    const entry = catalogEntryOfItem(item.id);
+    if (entry) itemByEntryId.set(entry.id, item);
+  }
 
   const q = state.query.trim().toLowerCase();
   const searching = q.length > 0;
@@ -211,8 +281,9 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
     : null;
 
   unitMap.clear();
-  wrap.classList.toggle("wb-lib-units--hidden", searching || state.category === "emoji");
-  panel.classList.toggle("wb-libbar-emoji", state.category === "emoji" && !searching);
+  const emojiLike = state.category === "emoji" || state.category === "handbook";
+  wrap.classList.toggle("wb-lib-units--hidden", searching || emojiLike);
+  panel.classList.toggle("wb-libbar-emoji", emojiLike && !searching);
 
   /** 一级分组：cat → 首个可见卡片 + 可见数 / 总数 */
   const groups = new Map<string, { first: HTMLElement | null; visible: number; total: number }>();
@@ -225,9 +296,20 @@ function applyPanel(host: HTMLElement, state: FilterState, unitMap: Map<string, 
     )) {
       const item = published[publishedIndex];
       publishedIndex += 1;
-      if (item) unitMap.set(item.id, unit);
+      const baseEntry = item ? catalogEntryOfItem(item.id) : null;
+      const hasSvg = Boolean(unit.querySelector("svg"));
+      const unitText = hasSvg ? textSigOfUnit(unit) : "";
+      const textEntry = hasSvg && unitText ? templateEntryByText().get(unitText) : undefined;
+      // 优先按「整张模板的文字」认回自己的条目；认不出时退回位置映射。
+      let entry = textEntry && itemByEntryId.has(textEntry.id) ? textEntry : baseEntry;
+      // 模板卡必须真的装着这张模板：图片/元件冒充时文字对不上，直接按非模板处理。
+      if (hasSvg && entry?.kind === "template" && unitText !== textSigOfEntry(entry)) {
+        entry = null;
+      }
+      const mappedItem = entry ? itemByEntryId.get(entry.id) : undefined;
+      const target = mappedItem ?? item;
+      if (target) unitMap.set(target.id, unit);
 
-      const entry = item ? catalogEntryOfItem(item.id) : null;
       let visible: boolean;
       if (!item) {
         visible = false;
@@ -366,7 +448,26 @@ type Props = {
   rootRef: RefObject<HTMLDivElement | null>;
   canPersistEmoji?: boolean;
   onUploadEmojiImage?: EmojiUploader;
+  /** 属性面板是否收起：离板去素材册前要连同侧栏开合一起记下来 */
+  inspectorCollapsed?: boolean;
 };
+
+/**
+ * 离板去素材册 / 下载页前，把当前侧栏开合记到这块白板名下。
+ * 两个目标页都是整页跳转，回来时由 BoardPage 按快照还原；非白板页（已在素材册里）不记。
+ */
+function rememberBoardUiBeforeLeaving(
+  api: ExcalidrawImperativeAPI | null,
+  inspectorCollapsed: boolean,
+): void {
+  const route = parseBoardRoute(window.location.pathname, window.location.search);
+  if (route.kind !== "board") return;
+  const open = api?.getAppState().openSidebar;
+  saveBoardUiSnapshot(route.boardId, {
+    libraryOpen: Boolean(open && open.name === "default" && open.tab === "library"),
+    inspectorCollapsed,
+  });
+}
 
 /** 从下载页/导入向导带回来的主题选择：读一次即清，避免下次打开还停在该主题 */
 function takePendingEmojiTopic(): string | null {
@@ -390,7 +491,7 @@ function takePendingEmojiCategory(): boolean {
   }
 }
 
-export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmojiImage }: Props) {
+export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmojiImage, inspectorCollapsed = false }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   if (!hostRef.current && typeof document !== "undefined") {
     const host = document.createElement("div");
@@ -402,7 +503,13 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
   const [pendingTopic] = useState(takePendingEmojiTopic);
   const [pendingEmojiCategory] = useState(takePendingEmojiCategory);
   const [category, setCategory] = useState(
-    pendingTopic || pendingEmojiCategory ? "emoji" : DEFAULT_CATEGORY,
+    pendingTopic
+      ? isHandbookCategorySlug(pendingTopic)
+        ? "handbook"
+        : "emoji"
+      : pendingEmojiCategory
+        ? "emoji"
+        : DEFAULT_CATEGORY,
   );
   const [templateSlug, setTemplateSlug] = useState<string | null>(null);
   const [emojiTopic, setEmojiTopic] = useState<string | null>(pendingTopic);
@@ -449,10 +556,35 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
     return () => document.removeEventListener("click", intercept, true);
   }, []);
 
+  /**
+   * 侧栏底部「浏览素材库」是库自渲染的外链按钮，样式与位置保持原样。
+   * 这里只接管点击，指向站内素材库页面，不再额外加一条重复入口。
+   */
+  useEffect(() => {
+    const intercept = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null;
+      const link = target?.closest<HTMLAnchorElement>(".library-menu-browse-button");
+      if (!link) return;
+      event.preventDefault();
+      event.stopPropagation();
+      // 先记下侧栏开合，整页跳过去再回来时还原
+      rememberBoardUiBeforeLeaving(api, inspectorCollapsed);
+      const from = `${window.location.pathname}${window.location.search}`;
+      window.location.assign(`/library?from=${encodeURIComponent(from)}`);
+    };
+    document.addEventListener("click", intercept, true);
+    return () => document.removeEventListener("click", intercept, true);
+  }, [api, inspectorCollapsed]);
+
   // 用户新增/删除/恢复默认后重算（save 会广播）
   useEffect(() => subscribeLibrary(() => setRevision((value) => value + 1)), []);
   // 本地导入/下载登记新主题后，重算类别计数、搜索与主题列表
   useEffect(() => subscribeExtraThemes(() => setRevision((value) => value + 1)), []);
+  // 账号/游客已添加的目录项：拉取一次，后续添加/移除由 store 通知重算
+  useEffect(() => {
+    void loadInstalledThemes();
+    return subscribeInstalledThemes(() => setRevision((value) => value + 1));
+  }, []);
 
   useEffect(() => {
     if (!importToast) return;
@@ -677,18 +809,24 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
   const searching = query.trim().length > 0;
   const emojiHitCount = emojiHits.themes.length + emojiHits.totalAssets;
   const searchCount = catalog.hits.length + emojiHitCount;
-  const emojiCount = listThemes().reduce((sum, theme) => sum + theme.count, 0);
+  const allThemes = listThemes();
+  const emojiCount = allThemes
+    .filter((theme) => !isHandbookCategoryTheme(theme))
+    .reduce((sum, theme) => sum + theme.count, 0);
+  const handbookCount = allThemes
+    .filter(isHandbookCategoryTheme)
+    .reduce((sum, theme) => sum + theme.count, 0);
   const empty = searching
     ? searchCount === 0
     : category === "eng"
       ? Boolean(templateSlug) && activeComponents.length === 0
-      : category === "emoji"
+      : category === "emoji" || category === "handbook"
         ? false
         : catalog.personal.length === 0;
 
   const openEmojiTheme = (slug: string) => {
     setQuery("");
-    setCategory("emoji");
+    setCategory(isHandbookCategorySlug(slug) ? "handbook" : "emoji");
     setEmojiTopic(slug);
     setEmojiAssetId(null);
   };
@@ -698,9 +836,11 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
   };
 
   const openEmojiDownloads = () => {
+    rememberBoardUiBeforeLeaving(api, inspectorCollapsed);
     const from = `${window.location.pathname}${window.location.search}`;
     window.location.assign(`/library/downloads?from=${encodeURIComponent(from)}`);
   };
+
 
   const openLocalImport = () => {
     setImportOpen(true);
@@ -725,7 +865,7 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
   };
 
   const bar = (
-    <div className={`wb-libbar${category === "emoji" && !searching ? " wb-libbar--emoji" : ""}`}>
+    <div className={`wb-libbar${(category === "emoji" || category === "handbook") && !searching ? " wb-libbar--emoji" : ""}`}>
       <div className="wb-libbar__cats" role="group" aria-label="素材类别">
         {searching ? (
           <span className="wb-libbar__cat is-on is-search">
@@ -739,7 +879,9 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
               ? catalog.templates.length
               : item.id === "emoji"
                 ? emojiCount
-                : catalog.personal.length;
+                : item.id === "handbook"
+                  ? handbookCount
+                  : catalog.personal.length;
           const on = !searching && category === item.id;
           return (
             <button
@@ -800,7 +942,7 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
         ) : null}
       </label>
 
-      {searching ? (
+      {searching && searchCount > 0 ? (
         <div className="wb-libbar__hits" role="list" aria-label="搜索结果">
           <div className="wb-libbar__hits-head">
             「{query.trim()}」· {searchCount} 条 · 全部类别
@@ -814,7 +956,8 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
                   {hit.animated ? "（动图）" : ""}
                 </span>
                 <span className="wb-lib-hit__meta">
-                  表情包 · 主题 · {hit.count} 张 · {formatMB(hit.bytes)}
+                  {isHandbookCategorySlug(hit.slug) ? "手账素材" : "表情包"} · 主题 · {hit.count} 张 ·{" "}
+                  {formatMB(hit.bytes)}
                 </span>
               </span>
               <button type="button" className="wb-lib-hit__act" onClick={() => openEmojiTheme(hit.slug)}>
@@ -828,8 +971,8 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
               <span className="wb-lib-hit__body">
                 <span className="wb-lib-hit__name">{hit.name}</span>
                 <span className="wb-lib-hit__meta">
-                  表情包 · {hit.topicLabel} · #{hit.tags[0] ?? "表情"} · {hit.width}×{hit.height} ·{" "}
-                  {hit.format.toUpperCase()}
+                  {isHandbookCategorySlug(hit.topic) ? "手账素材" : "表情包"} · {hit.topicLabel} · #
+                  {hit.tags[0] ?? "表情"} · {hit.width}×{hit.height} · {hit.format.toUpperCase()}
                 </span>
                 {hit.source !== "builtin" && hit.sourcePath ? (
                   <span className="wb-lib-hit__path">{hit.sourcePath}</span>
@@ -887,12 +1030,13 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
             );
           })}
         </div>
-      ) : category === "emoji" ? (
+      ) : category === "emoji" || category === "handbook" ? (
         <EmojiBrowser
           api={api}
           rootRef={rootRef}
           canPersist={Boolean(canPersistEmoji && onUploadEmojiImage)}
           uploadEmoji={onUploadEmojiImage}
+          category={category as "emoji" | "handbook"}
           topicSlug={emojiTopic}
           assetId={emojiAssetId}
           onOpenTheme={openEmojiTheme}

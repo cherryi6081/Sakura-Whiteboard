@@ -69,7 +69,6 @@
   flex-direction: column;
   gap: 8px;
   padding: 10px 12px 12px;
-  border-bottom: 1px solid var(--line-soft);
   background: var(--surface-raised);
   color: var(--ink-strong);
 }
@@ -475,11 +474,29 @@
 
 /* ---------- 搜索结果列表 ---------- */
 .wb-libbar__hits {
+  flex: 1 1 auto;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  max-height: 42vh;
   overflow-y: auto;
   border-top: 1px solid var(--line-soft);
+}
+
+/* 搜索态：原生网格容器让位，注入条吃满面板剩余高度，结果列表在内部纵向滚动 */
+.wb-libbar-on.wb-libbar-search > .library-menu-items-container {
+  display: none;
+}
+
+.wb-libbar-on.wb-libbar-search > [data-wb-libbar] {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.wb-libbar-on.wb-libbar-search > [data-wb-libbar] > .wb-libbar {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .wb-libbar__hits-head {
@@ -573,6 +590,29 @@
 /* ---------- 一级：行业分组 ---------- */
 
 /*
+ * 原生模板网格的布局保险：
+ * - 固定行高 55px 并让卡片拉伸吃满行，行与行共用同一条基线；
+ * - 卡片自身 margin/height 归零，避免任何主题下的盒模型差异把行顶出去；
+ * - 关闭滚动锚定，缩略图/字体加载时不会把首行顶到容器上沿之外。
+ * 这几条与配色无关，浅色/夜间走同一套几何。
+ */
+.wb-libbar-on .library-menu-items-container__items {
+  overflow-anchor: none;
+}
+
+.wb-libbar-on .library-menu-items-container__grid {
+  grid-auto-rows: 55px;
+  align-items: stretch;
+}
+
+.wb-libbar-on .library-unit {
+  margin: 0;
+  height: 55px;
+  max-height: 55px;
+  align-self: stretch;
+}
+
+/*
  * 行业分组标题：插在原生网格里，占满整行。
  * 只读 `data-wb-group` 节点的样式；显隐由 NativeLibraryTools 写 style.display。
  */
@@ -610,8 +650,30 @@
   display: none;
 }
 
+/*
+ * 表情包类别下原生网格让位，注入块自己吃满侧栏剩余高度：
+ * 注入块的宿主、面板与 .wb-emoji 三层都必须是 flex 子项且 min-height:0，
+ * 滚动才会落在 .wb-emoji 上；否则高度随内容撑开，被侧栏裁掉且无法滚到底。
+ */
+.wb-libbar-on.wb-libbar-emoji > [data-wb-libbar] {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
 .wb-libbar--emoji {
   flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/*
+ * 素材库侧栏的 tabs 根节点默认 min-height:auto，会被表情包内容的最小高度撑开，
+ * 整个面板超出 .sidebar（overflow:hidden）后被裁掉，表现就是滚不到底。
+ * 允许它收缩到侧栏高度，滚动才能交给 .wb-emoji。
+ */
+.default-sidebar .sidebar-tabs-root {
   min-height: 0;
 }
 
@@ -621,9 +683,15 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* 保持纵向滚动；横向不设 hidden，避免有人误以为纵向一起被关掉 */
   overflow-y: auto;
   padding-right: 2px;
   padding-bottom: 6px;
+}
+
+/* 只有横向溢出被消除：所有子项允许收窄到容器宽度，超长文件名不会撑出横向滚动条 */
+.wb-emoji > * {
+  min-width: 0;
 }
 
 .wb-emoji-label {
@@ -667,7 +735,74 @@
   background: color-mix(in srgb, var(--rose-600) 6%, var(--surface-raised));
 }
 
+/* 卡片级移除入口：就近原则，不点进二级详情也能整包移除。
+   放在右上角，与左上角 NEW 角标错开；只有目录项 / 本地导入才渲染。 */
+.wb-emoji-topicwrap {
+  position: relative;
+}
+
+.wb-emoji-topic__remove {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 2;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 0;
+  /* 与卡片右下角「打开 ›」同一套：同字色、同字号、无底无框。
+     常态不铺白底、不画内描边；悬停只把字色略偏 danger。
+     去掉浏览器默认 button 外观，否则仍会画出原生浅底 + 边框。 */
+  -webkit-appearance: none;
+  appearance: none;
+  border: 0;
+  background: none;
+  color: var(--rose-700);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  box-shadow: none;
+  transition: color var(--dur-fast) var(--ease-standard);
+}
+
+.wb-emoji-topic__remove:hover {
+  color: var(--danger-fg);
+  background: none;
+  box-shadow: none;
+}
+
+.wb-emoji-topic__new {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  z-index: 1;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: var(--rose-600);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+}
+
+/* 详情页里与「移除主题」同屏的 NEW：与卡片角标同一套颜色与字重，
+   只是改成行内胶囊，避免在 42px 封面之外再绝对定位。 */
+.wb-emoji-newchip {
+  flex: none;
+  padding: 1px 4px;
+  border-radius: 999px;
+  background: var(--rose-600);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 6.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+}
+
 .wb-emoji-topic__cover {
+  position: relative;
   flex: none;
   width: 42px;
   height: 42px;
@@ -680,9 +815,12 @@
 }
 
 .wb-emoji-topic__cover img {
-  width: 100%;
-  height: 100%;
-  padding: 3px;
+  /* 固定 42px 封面上同样避免百分比高度退化，保证完整显示 */
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: calc(100% - 6px);
+  height: calc(100% - 6px);
   object-fit: contain;
 }
 
@@ -854,12 +992,20 @@
   font-weight: 600;
 }
 
-/* 插入/下载反馈：贴在内容底部，不遮挡列表 */
+/* 滚动区 + 提示条外壳：提示条在滚动容器之外，不会被压缩或裁切 */
+.wb-emoji-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 插入/下载反馈：固定在面板底部、滚动区之外，始终整条可见 */
 .wb-emoji-notice {
-  position: sticky;
-  bottom: 0;
+  flex: none;
   align-self: center;
   max-width: 100%;
+  margin-top: 5px;
   padding: 5px 10px;
   overflow: hidden;
   border-radius: var(--radius-pill);
@@ -938,6 +1084,44 @@
   white-space: nowrap;
 }
 
+/* 包详情：预览底衬明暗切换（只作用于当前包的白纸板 / 深色棋盘） */
+.wb-emoji-backing {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-pill);
+  background: var(--surface-raised);
+  color: var(--ink-muted);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-standard),
+    border-color var(--dur-fast) var(--ease-standard);
+}
+
+.wb-emoji-backing:hover {
+  border-color: var(--rose-400);
+  color: var(--ink-strong);
+}
+
+.wb-emoji-backing svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 深色棋盘只挂在当前包的详情容器上；其它包与画板主题不受影响 */
+.wb-emoji[data-backing="dark"] {
+  --emoji-cell-bg: repeating-conic-gradient(#242e42 0% 25%, #1a2232 0% 50%) 50% / 14px 14px;
+}
+
 .wb-emoji-lead {
   flex: none;
   margin: 0;
@@ -978,13 +1162,14 @@
 }
 
 .wb-emoji-pack__cell {
+  position: relative;
   aspect-ratio: 1;
   display: grid;
   place-items: center;
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--emoji-cell-bg, #ffffff);
 }
 
 .wb-emoji-pack__more {
@@ -994,23 +1179,35 @@
 }
 
 .wb-emoji-thumbslot {
-  width: 100%;
-  height: 100%;
+  /* 绝对铺满格子：格子高度来自 aspect-ratio，是百分比高度链的"断点"，
+     height:100% 在里面会退化成 auto，高素材按宽度放大后被 overflow 裁掉。 */
+  position: absolute;
+  inset: 0;
   display: grid;
   place-items: center;
 }
 
 .wb-emoji-thumbslot img {
-  width: 100%;
-  height: 100%;
-  padding: 2px;
+  /* 网格自动行里 height:100% 会退化为 auto；用绝对定位拿确定盒子，
+     超宽/超高素材都按 contain 完整缩放，不裁切、不变形。 */
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  padding: 0;
   object-fit: contain;
 }
 
 .wb-emoji-insert {
-  flex: 1 1 auto;
+  /* flex:none：面板是纵向滚动容器，1 1 auto 会把按钮压到 13px 高 */
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
   height: 30px;
-  padding: 0 10px;
+  padding: 0 14px;
   border: 1px solid var(--rose-400);
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--rose-600) 12%, var(--surface-raised));
@@ -1033,6 +1230,45 @@
   cursor: default;
 }
 
+.wb-emoji-packactions {
+  flex: none;
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.wb-emoji-packactions .wb-emoji-insert {
+  flex: 1 1 auto;
+  width: auto;
+}
+
+.wb-emoji-remove {
+  flex: none;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--ink-muted);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.wb-emoji-remove:hover:not(:disabled) {
+  border-color: var(--rose-400);
+  background: color-mix(in srgb, var(--rose-600) 12%, transparent);
+  color: var(--rose-800);
+}
+
+.wb-emoji-remove:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .wb-emoji-note {
   flex: none;
   display: flex;
@@ -1043,6 +1279,19 @@
   color: var(--ink-faint);
   font-size: 9.5px;
   line-height: 14px;
+}
+
+.wb-emoji-note__meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wb-emoji-note__sort {
+  flex: none;
+  white-space: nowrap;
 }
 
 .wb-emoji-grid {
@@ -1059,7 +1308,7 @@
   padding: 3px;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
-  background: #ffffff;
+  background: var(--emoji-cell-bg, #ffffff);
   cursor: grab;
   transition: border-color var(--dur-fast) var(--ease-standard);
 }
@@ -1073,14 +1322,18 @@
 }
 
 .wb-emoji-cell__img {
+  /* 同上：用绝对定位吃掉格子的 3px 内边距，拿到确定尺寸，
+     图片才能按 contain 完整缩放，而不是按宽度放大后被裁。 */
+  position: absolute;
+  inset: 3px;
   display: grid;
   place-items: center;
-  width: 100%;
-  height: 100%;
   overflow: hidden;
 }
 
 .wb-emoji-cell__img img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -1099,49 +1352,29 @@
   line-height: 12px;
 }
 
-/* 悬停名字条：与模板卡同一套 86% 深底 + 90ms */
-.wb-emoji-cell::after {
-  content: attr(data-name);
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  z-index: 2;
-  padding: 2px 4px 3px;
-  overflow: hidden;
-  border-radius: 0 0 6px 6px;
-  background: color-mix(in srgb, var(--neutral-950) 86%, transparent);
-  color: #ffffff;
-  font-size: 9.5px;
-  line-height: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  opacity: 0;
-  transition: opacity 90ms linear;
-  pointer-events: none;
-}
-
-.wb-emoji-cell:hover::after {
-  opacity: 1;
-}
-
 /* ---------- 单张详情 ---------- */
 .wb-emoji-detail__preview {
   position: relative;
   flex: none;
-  display: grid;
-  place-items: center;
+  /* 用 flex 居中：grid 的 auto 行会让 max-height:100% 失去参照，
+     高素材会按宽度放大后超出 190px 预览框被 overflow 裁掉。 */
+  display: flex;
+  align-items: center;
+  justify-content: center;
   height: clamp(150px, 23vh, 190px);
   padding: 6px;
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-md);
-  background: #ffffff;
+  background: var(--emoji-cell-bg, #ffffff);
 }
 
 .wb-emoji-detail__preview img {
+  display: block;
   max-width: 100%;
   max-height: 100%;
+  width: auto;
+  height: auto;
   object-fit: contain;
 }
 
@@ -1184,10 +1417,12 @@
 
 .wb-emoji-detail__spec {
   flex: none;
+  min-width: 0;
   margin-top: 2px;
   color: var(--ink-faint);
   font-size: 9.5px;
   line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .wb-emoji-detail__guide {
@@ -1222,24 +1457,6 @@
   margin-top: 8px;
 }
 
-.wb-emoji-secondary {
-  flex: 0 0 auto;
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--ink-muted);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.wb-emoji-secondary:hover {
-  border-color: var(--rose-400);
-  color: var(--rose-700);
-}
-
 .wb-emoji-detail__sep {
   flex: none;
   height: 1px;
@@ -1265,11 +1482,12 @@
 }
 
 .wb-emoji-mini__cell {
+  position: relative;
   aspect-ratio: 1;
   padding: 2px;
   border: 1px solid var(--line-soft);
   border-radius: 6px;
-  background: #ffffff;
+  background: var(--emoji-cell-bg, #ffffff);
   cursor: pointer;
 }
 
@@ -1411,31 +1629,51 @@
   background: #ffffff;
 }
 
-/* 库卡片：白纸板放在深色卡底上；3px 深色内框 + 1px 描边用 inset 阴影画，
-   不进盒模型、不改卡片尺寸/网格，缩略图也不重新生成。 */
+/* 库卡片：白纸板放在深色卡底上。描边画在白纸板外侧（非 inset），
+   不再压住贴边元素；外层 hairline + 轻投影不进盒模型、不改卡片尺寸/网格。 */
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar-on .library-unit {
   background: #ffffff;
   border-color: transparent;
   box-shadow:
-    inset 0 0 0 3px #232d45,
-    inset 0 0 0 4px #2b3552;
+    0 0 0 1px #2b3552,
+    0 2px 6px rgba(7, 10, 18, 0.35);
 }
 
+/* 夜间悬停：沿用白纸板外侧那圈 1px hairline，换成白色 + 白光；
+   仍然是 box-shadow 外描边，不占 padding、不改卡片与预览的取景。 */
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar-on .library-unit:hover,
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar-on .library-unit--hover {
   background: #ffffff;
   border-color: transparent;
   box-shadow:
-    inset 0 0 0 3px #2a3654,
-    inset 0 0 0 4px #66718a;
+    0 0 0 1px rgba(255, 255, 255, 0.95),
+    0 0 10px 1px rgba(255, 255, 255, 0.36),
+    0 0 20px 3px rgba(255, 255, 255, 0.16);
 }
 
-/* 放大预览沿用卡片的「白纸板 + 深色内框」，深色面板上不会变成一块裸白 */
+/* 夜间悬停的名字条：高度沿用白天的底部条目（行高 14 + 上下内边距 3/4 = 21px），
+   只把左右下三边各外扩 1px 盖住透明边框，底部两角用与卡片一致的 14px 圆角，
+   消除名字条与卡片圆角之间的白缝；白天规则不动。 */
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar-on .library-unit[data-wb-name]::after {
+  left: -1px;
+  right: -1px;
+  bottom: -1px;
+  max-width: none;
+  border-radius: 0 0 14px 14px;
+}
+
+/* 夜间缩略图：与二级放大预览、搜索缩略图同口径——整张保持浅色线稿，
+   放在白纸板上，不再套 Excalidraw 的 --theme-filter 反色。
+   只作用于夜间，浅色本来就 filter:none。 */
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar-on .library-unit__dragger > svg,
+:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar-on .wb-lib-hit__thumb svg {
+  filter: none;
+}
+
+/* 放大预览同样只在白纸板外侧画 1px 描边 + 轻投影，内容区不再叠内框 */
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-libbar__preview {
   border-color: #2b3552;
-  box-shadow:
-    inset 0 0 0 3px #232d45,
-    inset 0 0 0 4px #2b3552;
+  box-shadow: 0 2px 8px rgba(7, 10, 18, 0.35);
 }
 
 /* 表情包：贴纸仍放在白纸卡上，透明底不会被深色面板染脏 */
@@ -1444,7 +1682,7 @@
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-emoji-mini__cell,
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-emoji-detail__preview {
   border-color: transparent;
-  background: #ffffff;
+  background: var(--emoji-cell-bg, #ffffff);
   box-shadow:
     inset 0 0 0 3px #232d45,
     inset 0 0 0 4px #2b3552;
@@ -1486,11 +1724,6 @@
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-emoji-insert:hover:not(:disabled) {
   border-color: #e8c3d2;
   background: #544861;
-}
-
-:root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-emoji-secondary:hover {
-  border-color: #cc8aa5;
-  color: #e8c3d2;
 }
 
 :root[data-theme="night"] .wb-canvas .excalidraw .sidebar[data-wb-island] .wb-emoji-tag {

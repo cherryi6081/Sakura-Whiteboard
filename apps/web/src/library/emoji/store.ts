@@ -6,6 +6,8 @@
  * localStorage 只保存主题元数据（批次 2/3），不保存图片字节。
  */
 
+import type { EmojiAsset } from "./types";
+
 const DB_NAME = "sakura.emoji.v1";
 const DB_VERSION = 1;
 const ORIGINALS = "originals";
@@ -68,6 +70,17 @@ export function getOriginal(id: string): Promise<Blob | null> {
 
 export function putOriginal(id: string, blob: Blob): Promise<void> {
   return write(ORIGINALS, id, blob);
+}
+
+/**
+ * 缩略图缓存键：带上内容哈希。
+ *
+ * 目录项重新生成后（例如删掉预览图、后续文件编号依次前移），素材 id 不变但
+ * 指向的文件变了；只用 id 做键会命中旧缩略图，出现「张数已是 26，第一张还是
+ * 旧预览图」的错位。哈希变化即换键，旧缓存自然失效。
+ */
+export function thumbCacheKey(asset: EmojiAsset): string {
+  return asset.hash ? `${asset.id}#${asset.hash}` : asset.id;
 }
 
 export function getThumb(id: string): Promise<Blob | null> {

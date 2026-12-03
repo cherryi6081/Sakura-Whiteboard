@@ -82,6 +82,21 @@ describe("parseBoardRoute", () => {
     });
   });
 
+  it("素材库是独立路由，from 只接受站内路径", () => {
+    expect(parseBoardRoute("/library")).toEqual({ kind: "library", from: null });
+    expect(parseBoardRoute("/library/")).toEqual({ kind: "library", from: null });
+    expect(parseBoardRoute("/library", "?from=%2Fboard%2Fabc123456789")).toEqual({
+      kind: "library",
+      from: "/board/abc123456789",
+    });
+    expect(parseBoardRoute("/library", "?from=https%3A%2F%2Fevil.example")).toEqual({
+      kind: "library",
+      from: null,
+    });
+    // 主题总览仍然走原路由，不被 /library 抢走
+    expect(parseBoardRoute("/library/downloads")).toEqual({ kind: "library-downloads", from: null });
+  });
+
   it("受限页判定只认回收站（/boards 保持开放）", () => {
     expect(isRestrictedPath("/boards/trash")).toBe(true);
     expect(isRestrictedPath("/boards/trash/?x=1")).toBe(true);

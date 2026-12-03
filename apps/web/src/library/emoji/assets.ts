@@ -1,13 +1,14 @@
 /**
  * 表情包素材的运行时读取：
  * - 内置主题从 public/emoji 取原图，导入/下载主题从 IndexedDB 取 Blob；
- * - 缩略图首次访问时生成 128px WebP 并写回 IndexedDB；
- * - 插入画布时把原图转成 dataURL，动图只取首帧（画布内不播放 GIF）。
+ * - 缩略图首次访问时生成 128px WebP 并写回 IndexedDB（缩略图是静态首帧）；
+ * - 插入画布时把原图转成 dataURL，GIF 保留原始字节与 mime，动画由画布叠加层播放。
  */
 import type { RefObject } from "react";
 import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
-import { getOriginal, getThumb, putThumb } from "./store";
+import { getOriginal, getThumb, putThumb, thumbCacheKey } from "./store";
+import { canvasFileEntry } from "../../canvas/animatedGif";
 import { emojiFileIdOf } from "./themes";
 import type { EmojiAsset } from "./types";
 
@@ -19,6 +20,7 @@ const PACK_GAP = 16;
 export const PACK_INSERT_LIMIT = 50;
 
 export function assetUrl(asset: EmojiAsset): string | null {
+  if (asset.url) return asset.url;
   if (!asset.file) return null;
   const base = import.meta.env.BASE_URL || "/";
   return `${base}${asset.file}`;
@@ -44,8 +46,36 @@ export async function originalBlobOf(asset: EmojiAsset, preferRaw = false): Prom
 const thumbUrls = new Map<string, string>();
 const thumbPending = new Map<string, Promise<string>>();
 
-export function cachedThumbUrl(id: string): string | null {
-  return thumbUrls.get(id) ?? null;
+/**
+ * 缩略图生成限流。
+ *
+ * 缓存键改成 id + hash 后，老用户第一次打开会一次性重建整包缩略图；
+ * 几十上百个 fetch + createImageBitmap + IndexedDB 写入同时开跑，
+ * 解码/写入偶发失败，而失败的格子不会再触发重建，就留下空白格。
+ * 这里把重活限制在 4 路并发，失败再兜底，避免整包重建时掉图。
+ */
+const THUMB_CONCURRENCY = 4;
+let thumbActive = 0;
+const thumbQueue: Array<() => void> = [];
+
+function withThumbSlot<T>(job: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      thumbActive += 1;
+      job()
+        .then(resolve, reject)
+        .finally(() => {
+          thumbActive -= 1;
+          thumbQueue.shift()?.();
+        });
+    };
+    if (thumbActive < THUMB_CONCURRENCY) run();
+    else thumbQueue.push(run);
+  });
+}
+
+export function cachedThumbUrl(asset: EmojiAsset): string | null {
+  return thumbUrls.get(thumbCacheKey(asset)) ?? null;
 }
 
 export async function createThumbBlob(source: Blob): Promise<Blob> {
@@ -72,26 +102,59 @@ export async function createThumbBlob(source: Blob): Promise<Blob> {
 }
 
 export async function thumbUrlOf(asset: EmojiAsset): Promise<string> {
-  const cached = thumbUrls.get(asset.id);
+  const key = thumbCacheKey(asset);
+  const cached = thumbUrls.get(key);
   if (cached) return cached;
-  const pending = thumbPending.get(asset.id);
+  const pending = thumbPending.get(key);
   if (pending) return pending;
 
   const job = (async () => {
-    let blob = await getThumb(asset.id);
-    if (!blob) {
-      blob = await createThumbBlob(await originalBlobOf(asset));
-      await putThumb(asset.id, blob);
+    const cachedBlob = await getThumb(key);
+    // 空 Blob 多半是上次写入被中断的残片，当作没命中
+    if (cachedBlob && cachedBlob.size > 0) {
+      const url = URL.createObjectURL(cachedBlob);
+      thumbUrls.set(key, url);
+      return url;
+    }
+
+    const build = () =>
+      withThumbSlot(async () => {
+        const blob = await createThumbBlob(await originalBlobOf(asset));
+        if (blob.size > 0) await putThumb(key, blob);
+        return blob;
+      });
+
+    let blob: Blob;
+    try {
+      blob = await build();
+    } catch (err) {
+      // 一次重试：整包重建时偶发的解码/网络失败不应留下永久空格
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      try {
+        blob = await build();
+      } catch (retryErr) {
+        const fallback = assetUrl(asset);
+        if (fallback) {
+          console.warn("[emoji] 缩略图生成失败，回退原图", asset.id, retryErr);
+          return fallback;
+        }
+        throw retryErr;
+      }
+    }
+    if (blob.size === 0) {
+      const fallback = assetUrl(asset);
+      if (fallback) return fallback;
+      throw new Error(`缩略图为空：${asset.id}`);
     }
     const url = URL.createObjectURL(blob);
-    thumbUrls.set(asset.id, url);
+    thumbUrls.set(key, url);
     return url;
   })();
-  thumbPending.set(asset.id, job);
+  thumbPending.set(key, job);
   try {
     return await job;
   } finally {
-    thumbPending.delete(asset.id);
+    thumbPending.delete(key);
   }
 }
 
@@ -118,25 +181,7 @@ function readAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** 动图插入画布只留首帧：createImageBitmap 拿到首帧后转 PNG */
-async function staticFrameOf(blob: Blob, animated: boolean): Promise<Blob> {
-  if (!animated) return blob;
-  try {
-    const bitmap = await createImageBitmap(blob);
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return blob;
-    ctx.drawImage(bitmap, 0, 0);
-    bitmap.close?.();
-    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-    return png ?? blob;
-  } catch {
-    return blob;
-  }
-}
-
+/** 动图插入画布保留原始 GIF 字节：画布用 DOM 叠加层播放动画，不做首帧转码 */
 export type EmojiInsertPoint = { clientX: number; clientY: number } | null;
 
 /** 由白板层注入：把表情包图片走与普通图片相同的上传/落画布链路，保证刷新后仍在 */
@@ -146,15 +191,14 @@ export type EmojiUploader = (
   size?: { width: number; height: number },
 ) => Promise<boolean>;
 
-/** 动图取首帧并打包成 File，供上传链路使用；显示尺寸由 size 单独控制 */
+/** 原图（GIF 保留动画）打包成 File，供上传链路使用；显示尺寸由 size 单独控制 */
 export async function prepareEmojiUpload(
   asset: EmojiAsset,
   uploader: EmojiUploader,
   point?: EmojiInsertPoint,
   size?: { width: number; height: number },
 ): Promise<boolean> {
-  const raw = await originalBlobOf(asset);
-  const blob = await staticFrameOf(raw, asset.animated);
+  const blob = await originalBlobOf(asset);
   const mime = blob.type || "image/png";
   const extFromMime = mime.split("/")[1] === "jpeg" ? "jpg" : mime.split("/")[1];
   const ext = extFromMime || (asset.sourceFile.includes(".") ? asset.sourceFile.split(".").pop() : "png");
@@ -262,8 +306,7 @@ export async function emojiFileEntryFor(
   asset: EmojiAsset,
   fileId: string,
 ): Promise<{ id: string; mimeType: string; dataURL: string }> {
-  const raw = await originalBlobOf(asset);
-  const blob = await staticFrameOf(raw, asset.animated);
+  const blob = await originalBlobOf(asset);
   const dataURL = await readAsDataUrl(blob);
   return { id: fileId, mimeType: blob.type || "image/png", dataURL };
 }
@@ -276,8 +319,7 @@ export async function insertEmojiAsset(
   point?: InsertPoint,
 ): Promise<void> {
   if (!api) return;
-  const raw = await originalBlobOf(asset);
-  const blob = await staticFrameOf(raw, asset.animated);
+  const blob = await originalBlobOf(asset);
   const dataURL = await readAsDataUrl(blob);
   const scale = Math.min(1, MAX_INSERT_DIM / Math.max(asset.width, asset.height));
   const width = Math.max(1, Math.round(asset.width * scale));
@@ -298,7 +340,8 @@ export async function insertEmojiAsset(
     elements: [...api.getSceneElements(), element],
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,
   });
-  api.addFiles([fileEntry(fileId, dataURL, blob.type || "image/png")]);
+  // 动图只把透明占位交给画布，真实 GIF 字节留给 DOM 叠加层播放
+  api.addFiles([canvasFileEntry(fileEntry(fileId, dataURL, blob.type || "image/png"))]);
 }
 
 /** 插入整包：6 列网格、16px 间距；超过 PACK_INSERT_LIMIT 只取前 50 张 */
@@ -313,14 +356,13 @@ export async function insertEmojiPack(
   const entries: Array<{ asset: EmojiAsset; fileId: string; width: number; height: number }> = [];
 
   for (const asset of picked) {
-    const raw = await originalBlobOf(asset);
-    const blob = await staticFrameOf(raw, asset.animated);
+    const blob = await originalBlobOf(asset);
     const dataURL = await readAsDataUrl(blob);
     const scale = Math.min(1, PACK_CELL / Math.max(asset.width, asset.height));
     const width = Math.max(1, Math.round(asset.width * scale));
     const height = Math.max(1, Math.round(asset.height * scale));
     const fileId = fileIdOf(asset);
-    files.push(fileEntry(fileId, dataURL, blob.type || "image/png"));
+    files.push(canvasFileEntry(fileEntry(fileId, dataURL, blob.type || "image/png")));
     entries.push({ asset, fileId, width, height });
   }
 

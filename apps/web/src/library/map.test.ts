@@ -9,7 +9,7 @@ describe("工程模板 → 元件 归属表", () => {
   });
 
   it("已落地模板都有二级元件，且至少含一个元件", () => {
-    expect(TEMPLATES).toHaveLength(58);
+    expect(TEMPLATES).toHaveLength(78);
     for (const template of TEMPLATES) {
       expect(componentSlugsOfTemplate(template.slug).length).toBeGreaterThan(0);
     }
@@ -19,19 +19,40 @@ describe("工程模板 → 元件 归属表", () => {
     const decision = TEMPLATES.filter((t) => componentSlugsOfTemplate(t.slug).includes("el-decision"));
     const actor = TEMPLATES.filter((t) => componentSlugsOfTemplate(t.slug).includes("el-actor"));
     expect(decision.map((t) => t.slug).sort()).toEqual([
+      "activity",
       "bpmn",
       "clinic",
       "contract",
+      "dtable",
+      "dtree",
+      "erconcept",
       "flow",
       "frontdesk",
       "insurance",
+      "ns",
+      "pad",
+      "swimlane",
     ]);
     expect(actor.map((t) => t.slug).sort()).toEqual(["caseflow", "clearing", "seq", "usecase"]);
   });
 
   it("反向查询返回模板中文名", () => {
     expect(templateNamesOfComponent("el-decision").sort()).toEqual(
-      ["BPMN 简化", "保险理赔流程", "前厅接待流程", "合同审查流程", "流程图", "门诊就诊流程"].sort(),
+      [
+        "BPMN 简化",
+        "E-R 图（概念层）",
+        "N-S 图",
+        "PAD 图",
+        "UML 活动图",
+        "业务流程图 / 泳道图",
+        "保险理赔流程",
+        "判定树",
+        "判定表",
+        "前厅接待流程",
+        "合同审查流程",
+        "流程图",
+        "门诊就诊流程",
+      ].sort(),
     );
   });
 
