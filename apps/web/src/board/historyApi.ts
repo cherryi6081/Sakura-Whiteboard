@@ -11,24 +11,42 @@ export type HistoryAuthor = {
 
 export type HistoryEntry = {
   id: string;
-  source: 'op' | 'rollback' | 'snapshot';
-  /** 时间轴序号（op.seq / rollback.restoredSeq / snapshot.seq） */
+  source: 'op' | 'rollback' | 'snapshot' | 'archive';
+  /** 时间轴序号（op.seq / rollback.restoredSeq / snapshot.seq / archive.toSeq） */
   sortSeq: number;
   createdAt: string;
   author: HistoryAuthor;
-  action: 'create' | 'update' | 'delete' | 'rollback-change' | 'rollback' | 'snapshot';
+  action: 'create' | 'update' | 'move' | 'delete' | 'rollback-change' | 'rollback' | 'snapshot' | 'archive';
   summary: string;
   elementId: string | null;
   elementType: string | null;
   targetSeq?: number;
   changeCount?: number;
   elementCount?: number;
+  /** 来自归档冷表（元素追溯） */
+  archived?: boolean;
+  /** 该时间点是否还能回滚；早于归档边界为 false */
+  rollbackable?: boolean;
+  archiveFromSeq?: number;
+  archiveToSeq?: number;
+  opCount?: number;
+  authorCount?: number;
+  /** 同一批同类操作聚合后的逐条明细 */
+  details?: Array<{
+    id: string;
+    summary: string;
+    elementId: string | null;
+    elementType: string | null;
+    createdAt: string;
+  }>;
 };
 
 export type HistoryPage = {
   boardId: string;
   entries: HistoryEntry[];
   nextBeforeSeq: number | null;
+  /** 可回滚的最早 seq；0 表示从未归档 */
+  earliestRollbackSeq: number;
 };
 
 export type RollbackResult = {

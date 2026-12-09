@@ -71,6 +71,20 @@ export async function rollbackBoard(
       throw new RollbackError(400, 'INVALID_TARGET_SEQ', '回滚时间点不在该板的历史范围内');
     }
 
+    // 归档边界之前的 op 已移入冷表，只保留摘要与元素追溯；不再提供回滚
+    const archiveState = await client.query<{ archived_through_seq: string }>(
+      'select archived_through_seq from board_archive_state where board_id = $1',
+      [boardId],
+    );
+    const earliestRollbackSeq = Number(archiveState.rows[0]?.archived_through_seq ?? 0);
+    if (targetSeq < earliestRollbackSeq) {
+      throw new RollbackError(
+        409,
+        'ARCHIVED_TARGET',
+        `该时间点已压缩归档（最早可回滚 #${earliestRollbackSeq}），请选择归档点之后的版本`,
+      );
+    }
+
     const current = await readCurrentElements(boardId, client);
     let target;
     try {

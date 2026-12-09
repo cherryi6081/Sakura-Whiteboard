@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { ElementOp } from '@whiteboard/shared';
 import { pool } from '../infra/db.js';
 import { decideLww, type ExistingElementState } from '../domain/lww.js';
 import { scheduleSnapshot } from '../domain/boardSnapshots.js';
+import { describeElementChange } from '../domain/boardChangeDescription.js';
 
 /**
  * 一批 op 的落库事务（同一块板、已按提交顺序排好）：
@@ -38,6 +40,8 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
   const first = inputs[0];
   if (!first) return [];
   const boardId = first.boardId;
+  /** 同一次批量写入共用 batch_id：历史列表据此把同类操作聚合成一条 */
+  const batchId = randomUUID();
   const client = await pool.connect();
 
   try {
@@ -49,8 +53,15 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
     const invalidatedElements: string[] = [];
 
     for (const { clientId, userId, guestId, seq, op, actorName = null, rollbackId = null } of inputs) {
-      const found = await client.query<{ version: number; version_nonce: number; is_deleted: boolean }>(
-        `select version, version_nonce, is_deleted
+      const found = await client.query<{
+        type: string;
+        version: number;
+        version_nonce: number;
+        zindex_key: string;
+        is_deleted: boolean;
+        data: Record<string, unknown>;
+      }>(
+        `select type, version, version_nonce, zindex_key, is_deleted, data
            from elements
           where board_id = $1 and element_id = $2
             for update`,
@@ -61,6 +72,20 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
       const existing: ExistingElementState | null = row
         ? { version: Number(row.version), versionNonce: Number(row.version_nonce), isDeleted: row.is_deleted }
         : null;
+
+      // 写入时就把「谁改了什么」算成可读描述；字段 diff 忽略 version/versionNonce/updated
+      const before = row && !row.is_deleted
+        ? { type: row.type, data: row.data }
+        : null;
+      const description = describeElementChange({
+        opKind: op.kind,
+        type: op.type,
+        data: op.kind === 'upsert' ? op.data : null,
+        before,
+        zindexKey: op.kind === 'upsert' ? op.zindexKey : null,
+        beforeZindexKey: row?.zindex_key ?? null,
+        elementId: op.id,
+      });
 
       const verdict = decideLww(existing, op);
 
@@ -95,10 +120,28 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
       }
 
       await client.query(
-        `insert into board_ops (board_id, seq, op_id, client_id, user_id, guest_id, kind, element_id, payload, actor_name, rollback_id)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
+        `insert into board_ops
+           (board_id, seq, op_id, client_id, user_id, guest_id, kind, element_id, payload,
+            actor_name, rollback_id, summary, summary_kind, summary_detail, batch_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11, $12, $13, $14::jsonb, $15)
          on conflict (board_id, op_id) do nothing`,
-        [boardId, seq, op.opId, clientId, userId, guestId, op.kind, op.id, JSON.stringify(op), actorName, rollbackId],
+        [
+          boardId,
+          seq,
+          op.opId,
+          clientId,
+          userId,
+          guestId,
+          op.kind,
+          op.id,
+          JSON.stringify(op),
+          actorName,
+          rollbackId,
+          description.text,
+          description.kind,
+          JSON.stringify(description.fields),
+          batchId,
+        ],
       );
 
       results.push({ applied: verdict.apply, stale: verdict.stale });

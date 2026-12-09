@@ -53,6 +53,8 @@ export function HistoryDrawer({
 }) {
   const [entries, setEntries] = useState<HistoryEntry[]>([]);
   const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
+  /** 归档边界：早于它的记录只能看摘要/追溯，不再提供回滚 */
+  const [earliestRollbackSeq, setEarliestRollbackSeq] = useState(0);
   const [elementFilter, setElementFilter] = useState<{ id: string; label: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -99,6 +101,7 @@ export function HistoryDrawer({
         return [...prev, ...res.data.entries.filter((entry) => !seen.has(entry.id))];
       });
       setNextBeforeSeq(res.data.nextBeforeSeq);
+      setEarliestRollbackSeq(res.data.earliestRollbackSeq ?? 0);
       setLoading(false);
     },
     [boardId, elementFilter?.id],
@@ -107,6 +110,7 @@ export function HistoryDrawer({
   useEffect(() => {
     setEntries([]);
     setNextBeforeSeq(null);
+    setEarliestRollbackSeq(0);
     void load(null, false);
   }, [load]);
 
@@ -128,7 +132,9 @@ export function HistoryDrawer({
           ? "当前身份没有回滚权限。"
           : res.code === "INVALID_TARGET_SEQ"
             ? "这个时间点不在该板的历史范围内。"
-            : (res.message ?? "回滚失败，请重试。"),
+            : res.code === "ARCHIVED_TARGET"
+              ? "这个时间点已压缩归档，只能查看摘要/追溯，请选择归档点之后的版本。"
+              : (res.message ?? "回滚失败，请重试。"),
       );
       return;
     }
@@ -147,7 +153,9 @@ export function HistoryDrawer({
             <h2 className="wb-title">版本历史</h2>
             <p className="wb-caption" style={{ marginTop: "var(--space-1)" }}>
               {canRollback
-                ? "每条改动都能追溯到作者；选择任意时间点可把整板恢复到那一版。"
+                ? earliestRollbackSeq > 0
+                  ? `每条改动都能追溯到作者；#${earliestRollbackSeq} 之前已压缩归档，只能看摘要/追溯，不能回滚。`
+                  : "每条改动都能追溯到作者；选择任意时间点可把整板恢复到那一版。"
                 : "当前身份只能查看历史，回滚需要编辑权限。"}
             </p>
           </div>
@@ -187,6 +195,10 @@ export function HistoryDrawer({
           {entries.map((entry) => {
             const confirming = confirmId === entry.id;
             const busy = busyId === entry.id;
+            const archived = entry.archived === true;
+            // 以服务端判断为准，再兜一层本地边界，避免旧响应里缺少 rollbackable 时给出会失败的按钮
+            const rollbackable =
+              canRollback && entry.rollbackable !== false && entry.sortSeq >= earliestRollbackSeq;
             return (
               <li
                 key={entry.id}
@@ -194,6 +206,7 @@ export function HistoryDrawer({
                 data-testid="history-entry"
                 data-source={entry.source}
                 data-action={entry.action}
+                data-archived={archived ? "true" : undefined}
               >
                 <div className="wb-history__main">
                   <div className="wb-history__top">
@@ -203,11 +216,31 @@ export function HistoryDrawer({
                     <span className="wb-history__time">{formatTime(entry.createdAt)}</span>
                   </div>
                   <div className="wb-history__summary">{entry.summary}</div>
+                  {entry.details && entry.details.length > 1 ? (
+                    <details className="wb-history__details" data-testid="history-details">
+                      <summary>展开 {entry.details.length} 条明细</summary>
+                      <ul>
+                        {entry.details.map((detail) => (
+                          <li key={detail.id}>
+                            <span>{detail.summary}</span>
+                            {detail.elementId ? (
+                              <code className="wb-mono">{shortId(detail.elementId)}</code>
+                            ) : null}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  ) : null}
                   <div className="wb-history__meta">
                     <span className="wb-mono">#{entry.sortSeq}</span>
                     {entry.elementId ? (
                       <span className="wb-mono" title={entry.elementId}>
                         元素 {shortId(entry.elementId)}
+                      </span>
+                    ) : null}
+                    {archived ? (
+                      <span className="wb-history__badge" data-testid="history-archived">
+                        {entry.source === "archive" ? "归档摘要" : "已归档 · 仅追溯"}
                       </span>
                     ) : null}
                   </div>
@@ -225,7 +258,7 @@ export function HistoryDrawer({
                       只看此元素
                     </button>
                   ) : null}
-                  {canRollback ? (
+                  {rollbackable ? (
                     <button
                       className={`wb-btn wb-btn--pill ${confirming ? "wb-btn--danger" : "wb-btn--ghost"}`}
                       type="button"
@@ -236,6 +269,14 @@ export function HistoryDrawer({
                       <IconRestore />
                       {busy ? "回滚中…" : confirming ? "确认回滚" : "回滚到此"}
                     </button>
+                  ) : archived ? (
+                    <span
+                      className="wb-history__locked"
+                      data-testid="history-rollback-locked"
+                      title="该时间点已压缩归档，只能查看摘要或按元素追溯，不能回滚"
+                    >
+                      已归档 · 仅可追溯
+                    </span>
                   ) : null}
                 </div>
               </li>

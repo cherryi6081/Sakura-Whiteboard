@@ -125,6 +125,27 @@ export function visibleElements(state: ReadonlyMap<string, ElementState>): Map<s
   return visible;
 }
 
+/**
+ * 把重放后的状态导出成 `board_snapshots.state.elements` 的形状。
+ * 归档时用它把「边界那一刻」固化成快照，之后的回滚从这份快照继续重放。
+ */
+export function snapshotElementsFromState(state: ReadonlyMap<string, ElementState>): Record<string, unknown>[] {
+  return [...state.values()]
+    .filter((element) => !element.isDeleted)
+    .sort((a, b) =>
+      a.zindexKey === b.zindexKey ? a.id.localeCompare(b.id) : a.zindexKey.localeCompare(b.zindexKey),
+    )
+    .map((element) => ({
+      ...element.data,
+      id: element.id,
+      type: element.type,
+      version: element.version,
+      versionNonce: element.versionNonce,
+      zindexKey: element.zindexKey,
+      isDeleted: false,
+    }));
+}
+
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === 'object') {
@@ -144,6 +165,37 @@ function canonical(value: unknown): unknown {
 /** 内容是否一致：忽略 version / versionNonce / updated，避免把「只改了版本号」当成回滚改动。 */
 export function sameElementContent(a: Record<string, unknown>, b: Record<string, unknown>): boolean {
   return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+/**
+ * 两份快照的可见内容是否一致（元素集合、类型、z 序、业务数据）。
+ * 比较口径与回滚一致：忽略 version / versionNonce / updated 这些每次落盘都会变的字段。
+ * 自动保存点用它做去重，避免元素没有实质变化却不断产生新的历史记录。
+ */
+export function snapshotsContentEqual(
+  previous: readonly Record<string, unknown>[],
+  next: readonly Record<string, unknown>[],
+): boolean {
+  if (previous.length !== next.length) return false;
+
+  const previousById = new Map<string, ElementState>();
+  for (const row of previous) {
+    const element = elementStateFromSnapshot(row);
+    if (!element) return false;
+    previousById.set(element.id, element);
+  }
+
+  for (const row of next) {
+    const element = elementStateFromSnapshot(row);
+    if (!element) return false;
+    const old = previousById.get(element.id);
+    if (!old) return false;
+    if (old.type !== element.type || old.zindexKey !== element.zindexKey) return false;
+    if (!sameElementContent(old.data, element.data)) return false;
+    previousById.delete(element.id);
+  }
+
+  return previousById.size === 0;
 }
 
 export type RollbackOptions = {
@@ -228,7 +280,15 @@ export function elementTypeLabel(type: string | null | undefined): string {
   return type ? (ELEMENT_TYPE_LABELS[type] ?? '元素') : '元素';
 }
 
-export type HistoryAction = 'create' | 'update' | 'delete' | 'rollback-change' | 'rollback' | 'snapshot';
+export type HistoryAction =
+  | 'create'
+  | 'update'
+  | 'move'
+  | 'delete'
+  | 'rollback-change'
+  | 'rollback'
+  | 'snapshot'
+  | 'archive';
 
 /** 单条元素改动的中文摘要（历史列表与元素追溯共用同一口径）。 */
 export function changeSummary(input: {

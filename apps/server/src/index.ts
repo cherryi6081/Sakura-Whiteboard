@@ -9,6 +9,7 @@ import { startTrashGc } from './jobs/trashGc.js';
 import { startGuestGc } from './jobs/guestGc.js';
 import { startAssetGc } from './jobs/assetGc.js';
 import { startLastEditedFlush } from './jobs/lastEditedFlush.js';
+import { startBoardHistoryArchive } from './jobs/boardHistoryArchive.js';
 
 const app = createApp();
 
@@ -23,6 +24,8 @@ const stopTrashGc = startTrashGc();
 const stopGuestGc = config.GUEST_GC_ENABLED ? startGuestGc() : null;
 // 资产 GC 每日 03:20；默认仅 production 开启，默认 dry-run（ASSET_GC_APPLY 才真正回收）
 const stopAssetGc = config.ASSET_GC_ENABLED ? startAssetGc() : null;
+// 版本历史压缩归档每日 04:00；默认仅 production 开启（HISTORY_ARCHIVE_ENABLED）
+const stopHistoryArchive = config.HISTORY_ARCHIVE_ENABLED ? startBoardHistoryArchive() : null;
 // `boards.last_edited_at` 每 5s 合并回写（Redis dirty:boards）
 const stopLastEditedFlush = startLastEditedFlush();
 
@@ -37,6 +40,7 @@ async function shutdown(signal: string) {
   stopTrashGc();
   stopGuestGc?.();
   stopAssetGc?.();
+  stopHistoryArchive?.();
   stopLastEditedFlush();
   await realtime.close().catch((err) => logger.warn({ err: String(err) }, 'realtime close failed'));
   server.close(() => undefined);

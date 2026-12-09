@@ -12,6 +12,9 @@ export const GUEST_CLEANUP_HOUR = 3;
 export const GUEST_CLEANUP_MINUTE = 10;
 export const ASSET_GC_HOUR = 3;
 export const ASSET_GC_MINUTE = 20;
+/** 版本历史压缩归档：每日 04:00，与凌晨三个 GC 任务错开 */
+export const HISTORY_ARCHIVE_HOUR = 4;
+export const HISTORY_ARCHIVE_MINUTE = 0;
 
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;

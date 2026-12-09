@@ -9,6 +9,7 @@
     "start": "tsx src/index.ts",
     "migrate": "tsx src/db/migrate.ts",
     "asset:gc": "tsx src/jobs/assetGc.ts",
+    "history:archive": "tsx src/jobs/boardHistoryArchive.ts",
     "guest:gc": "tsx src/jobs/guestGc.ts",
     "storage:audit": "tsx src/jobs/storageAudit.ts",
     "storage:migrate": "tsx src/jobs/storageMigrate.ts",

@@ -71,6 +71,15 @@ const EnvSchema = z.object({
   ASSET_GC_APPLY: booleanFlag(false),
   /** 资产 GC 宽限期（小时）：孤儿与已软删资产的观察期。 */
   ASSET_GC_GRACE_HOURS: z.coerce.number().int().min(1).max(720).default(24),
+  /**
+   * 版本历史压缩归档调度（每日 04:00 Asia/Shanghai）。默认只在 production 开启。
+   * 超过条数阈值或时间窗口的 op 会压缩成边界快照 + 摘要，原始 op 移入冷表。
+   */
+  HISTORY_ARCHIVE_ENABLED: booleanFlag(defaultJobsEnabled),
+  /** 每块板保留在热表 `board_ops` 的最近 op 条数；超出后按条数归档。 */
+  HISTORY_ARCHIVE_KEEP_OPS: z.coerce.number().int().min(100).max(200_000).default(20_000),
+  /** 只保留最近 N 天的 op 在热表；0 表示关闭时间窗口，仅按条数归档。 */
+  HISTORY_ARCHIVE_RETENTION_DAYS: z.coerce.number().int().min(0).max(3_650).default(90),
   /** 签名 URL 的 HMAC 密钥；缺省复用 SESSION_SECRET（生产建议单独配置并可轮换）。 */
   ASSET_URL_SECRET: z.string().min(32).optional(),
   /** 签名 URL 有效期（秒），应短于浏览器 HTTP 缓存时间。 */
