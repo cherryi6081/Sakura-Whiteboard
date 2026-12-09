@@ -61,12 +61,14 @@ export function HistoryDrawer({
   const [busyId, setBusyId] = useState<string | null>(null);
   const aliveRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    // StrictMode 会「挂载 → 清理 → 再挂载」复用同一个 ref；清理时不能把它永久留在 false，
+    // 否则重挂载后的首次请求虽然成功，也会被当成已卸载丢掉，抽屉永远停在「读取中」。
+    aliveRef.current = true;
+    return () => {
       aliveRef.current = false;
-    },
-    [],
-  );
+    };
+  }, []);
 
   const load = useCallback(
     async (beforeSeq: number | null, append: boolean) => {
@@ -79,7 +81,15 @@ export function HistoryDrawer({
       });
       if (!aliveRef.current) return;
       if (!res.ok) {
-        setError("历史记录没取到，请重试。");
+        // 服务端对「无权查看 / 不存在」统一回 404；401 只可能是会话失效。
+        // 都给出明确提示，避免看起来像一直在加载。
+        setError(
+          res.status === 401
+            ? "登录状态已失效，请刷新页面后重试。"
+            : res.status === 404
+              ? "这块白板不存在、已被删除，或当前身份无权查看它的历史。"
+              : "历史记录没取到，请重试。",
+        );
         setLoading(false);
         return;
       }
