@@ -10,6 +10,7 @@ import { identityOf } from '../../auth/identity.js';
 import { TRASH_RETENTION_DAYS } from '../../domain/retention.js';
 import { ensurePersonalSpace, resolveSpaceRole } from '../../domain/spaceAccess.js';
 import { removeSpaceMember, setSpaceMemberRole, type SpaceMemberMutationResult, type SpaceMemberRemovalResult } from '../../domain/spaceMembers.js';
+import { notifySpaceInviteAccepted, notifySpaceMemberRemoved, notifySpaceRoleChanged } from '../../domain/notifications.js';
 
 /**
  * 团队空间（设计稿 §09 P0）。
@@ -234,6 +235,19 @@ spacesRouter.patch(
 
     const result = await setSpaceMemberRole(spaceId, actorId, targetId, role);
     assertMemberMutation(result);
+    if (result.changed && actorId !== targetId) {
+      void pool
+        .query<{ display_name: string }>('select display_name from users where id = $1', [actorId])
+        .then(({ rows }) =>
+          notifySpaceRoleChanged({
+            spaceId,
+            targetUserId: targetId,
+            actorName: rows[0]?.display_name?.trim() || '空间所有者',
+            role,
+          }),
+        )
+        .catch(() => undefined);
+    }
     res.json({ spaceId, userId: targetId, role, changed: result.changed });
   }),
 );
@@ -254,6 +268,18 @@ spacesRouter.delete(
 
     const result = await removeSpaceMember(spaceId, actorId, targetId);
     assertMemberRemoval(result);
+    if (actorId !== targetId) {
+      void pool
+        .query<{ display_name: string }>('select display_name from users where id = $1', [actorId])
+        .then(({ rows }) =>
+          notifySpaceMemberRemoved({
+            spaceId,
+            targetUserId: targetId,
+            actorName: rows[0]?.display_name?.trim() || '空间所有者',
+          }),
+        )
+        .catch(() => undefined);
+    }
     res.json({ spaceId, userId: targetId, removed: true, boardsKept: result.boardsKept });
   }),
 );
@@ -578,6 +604,13 @@ spacesRouter.post(
       [invite.space_id, userId, invite.role, null],
     );
     await pool.query('update space_invites set used_count = used_count + 1 where token = $1', [token]);
+
+    void notifySpaceInviteAccepted({
+      spaceId: invite.space_id,
+      targetUserId: userId,
+      spaceName: invite.space_name,
+      role: invite.role,
+    }).catch(() => undefined);
 
     res.json({ spaceId: invite.space_id, spaceName: invite.space_name, role: invite.role, alreadyMember: false });
   }),

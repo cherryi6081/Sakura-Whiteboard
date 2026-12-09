@@ -7,7 +7,7 @@ import {
   type CollabSnapshot,
   type RemoteCursor,
 } from "../collab/BoardCollab";
-import type { PresenceStatePayload, CursorPayload } from "../collab/socketClient";
+import type { PresenceStatePayload, CursorPayload, PresentationViewport } from "../collab/socketClient";
 import {
   cacheDebugInfo,
   clearQueuedOps,
@@ -232,6 +232,14 @@ export function createBoardStore(options: {
     snapshot,
     submit: (ops: readonly ElementOp[]) => collab?.submit(ops),
     sendCursor: (x: number, y: number) => collab?.sendCursor(x, y),
+    startPresentation: (frameIds: string[]) => collab?.startPresentation(frameIds),
+    endPresentation: () => collab?.endPresentation(),
+    gotoPresentationFrame: (index: number, frameId: string | null) =>
+      collab?.gotoPresentationFrame(index, frameId),
+    sendPresentationViewport: (viewport: PresentationViewport) =>
+      collab?.sendPresentationViewport(viewport),
+    sendPresentationLaser: (x: number, y: number, active: boolean) =>
+      collab?.sendPresentationLaser(x, y, active),
     notifyCanvasReady: () => collab?.notifyCanvasReady(),
     syncNow: () => collab?.syncNow(),
     debugDisconnect: () => collab?.debugDisconnect(),

@@ -77,6 +77,15 @@ export const CAT_LABEL: Record<TemplateCat, string> = {
   trans: "交通与物流",
   hotel: "酒店餐饮",
   agri: "农业",
+  anno: "工程标注与图框",
+  net: "网络与机房",
+  cloud: "云原生与 DevOps",
+  mep: "暖通给排水消防",
+  elec: "电气与自动化",
+  pid: "化工 P&ID",
+  ui: "UI 产品原型",
+  ai: "数据与 AI 符号",
+  sec: "安全与合规",
 };
 
 export const CATALOG: CatalogEntry[] = [

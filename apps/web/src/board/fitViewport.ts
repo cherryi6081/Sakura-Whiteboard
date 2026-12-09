@@ -153,6 +153,7 @@ export function useFitViewportOnResize(
   api: ExcalidrawImperativeAPI | null,
   containerRef: RefObject<HTMLElement | null>,
   layoutKey: string,
+  enabled = true,
 ): void {
   const fitNowRef = useRef<(() => void) | null>(null);
   const armedRef = useRef(false);
@@ -166,6 +167,7 @@ export function useFitViewportOnResize(
   const lastLibraryRef = useRef(false);
 
   useEffect(() => {
+    if (!enabled) return;
     if (!api) return;
     const node = containerRef.current;
     if (!node) return;
@@ -278,9 +280,10 @@ export function useFitViewportOnResize(
       document.removeEventListener("pointercancel", flushPending, true);
       document.removeEventListener("keyup", flushPending, true);
     };
-  }, [api, containerRef]);
+  }, [api, containerRef, enabled]);
 
   useEffect(() => {
+    if (!enabled) return;
     if (!armedRef.current) {
       armedRef.current = true;
       return;
@@ -289,5 +292,5 @@ export function useFitViewportOnResize(
     // 面板/浮层挂载晚于 class 切换一帧时，第一次量到的可视区可能还是旧布局；补一次兜底
     const retry = window.setTimeout(() => fitNowRef.current?.(), 360);
     return () => window.clearTimeout(retry);
-  }, [layoutKey]);
+  }, [layoutKey, enabled]);
 }

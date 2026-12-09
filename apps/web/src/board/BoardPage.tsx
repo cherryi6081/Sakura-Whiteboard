@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { MouseEvent as ReactMouseEvent } from "react";
+import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import { sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, NormalizedZoomValue } from "@excalidraw/excalidraw/types";
-import { PUBLIC_BOARD_ID, type ElementOp } from "@whiteboard/shared";
+import { AI_DIAGRAM_KIND_LABEL, PUBLIC_BOARD_ID, type ElementOp } from "@whiteboard/shared";
 import { BoardCanvas, type BoardCanvasHandle } from "../canvas/BoardCanvas";
 import { EditorToolRail } from "../canvas/EditorToolRail";
 import type { CollabSnapshot } from "../collab/BoardCollab";
@@ -40,8 +40,10 @@ import {
   IconAlert,
   IconBack,
   IconCheck,
+  IconComment,
   IconCopy,
   IconDownload,
+  IconHistory,
   IconImage,
   IconLibrary,
   IconLock,
@@ -50,13 +52,29 @@ import {
 } from "../ui/icons";
 import { UserMark } from "../ui/UserMark";
 import { PresencePanel } from "./PresencePanel";
+import { PresentationBar, PresentationSetup } from "./PresentationControls";
+import {
+  clampPresentationZoom,
+  collectPresentationFrames,
+  orderPresentationFrames,
+  planFrameViewport,
+  presentationFrameLabel,
+  viewportChanged,
+} from "./presentationFrames";
 import { UiPeriodPill } from "./UiPeriodPill";
 import { useThemePeriod } from "../theme/ThemeClock";
 import { UI_PERIOD_EXPIRED_EVENT } from "../theme/uiPeriod";
 import { ShareDrawer } from "./ShareDrawer";
+import { HistoryDrawer } from "./HistoryDrawer";
 import { exchangeShareSession, fetchShareSession, type ShareCapability } from "./shareSessionApi";
 import { CopyBoardDialog } from "./CopyBoardDialog";
 import { CloudLoadDialog } from "./CloudLoadDialog";
+import { AiDrawDialog } from "./AiDrawDialog";
+import { AiDiagramDialog } from "./AiDiagramDialog";
+import { CommentsPanel } from "./CommentsPanel";
+import { fetchComments, type BoardComment, type CommentAnchorInput } from "./commentsApi";
+import { elementAnchorOffset, hitTestElement, markerScenePosition } from "./commentAnchor";
+import { NotificationBell } from "../notifications/NotificationBell";
 import {
   fetchEditRequests,
   fetchMyEditRequest,
@@ -69,15 +87,26 @@ import { measureVisibleCanvas, sceneBounds, useFitViewportOnResize } from "./fit
 import { clearBoardUiSnapshot, readBoardUiSnapshot } from "./uiSnapshot";
 import { exportBoard } from "./exportBoard";
 import type { ExportFormat } from "./exportPlan";
+import {
+  downloadExportJobFile,
+  exportJobLabel,
+  fetchExportJob,
+  forgetExportJob,
+  readLatestExportJob,
+  rememberExportJob,
+  type ExportJobView,
+} from "./exportJobsApi";
 import { resolveBackHref } from "./backTarget";
 import { buildCursorLabels } from "./cursorLabels";
 import { useImageUpload } from "./useImageUpload";
 import { insertEmojiAsset, insertEmojiPack, prepareEmojiUpload } from "../library/emoji/assets";
 import { assetOfId, listThemes } from "../library/emoji/themes";
 import { TEMPLATES } from "../library/templates";
+import { COMPONENTS } from "../library/components";
 import { insertTemplates } from "../library/templates/insert";
 import { buildPacks } from "../library/page/libraryPageModel";
-import { precheckImageFile, uploadBoardAsset } from "../canvas/assetApi";
+import { packOfSeed, takeNewBoardSeed, templateOfSeed } from "../boards/newBoardTemplates";
+import { fetchAssetAsDataUrl, precheckImageFile, uploadBoardAsset } from "../canvas/assetApi";
 
 /** 右侧属性列宽度（与 CSS 的 --wb-inspector-w 保持一致） */
 const INSPECTOR_WIDTH = 272;
@@ -207,6 +236,24 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const [storeState, setStoreState] = useState<BoardStoreSnapshot | null>(null);
   const [bannerDismissed, setBannerDismissed] = useState(() => readBannerDismissed());
   const [shareOpen, setShareOpen] = useState(false);
+  /** 版本历史抽屉：所有能读板的人都能打开，回滚按钮按角色隐藏 */
+  const [historyOpen, setHistoryOpen] = useState(false);
+  /**
+   * 评论 / 批注（0025）：面板、画布点选锚点与锚点浮标。
+   * 通知跳转带 `?comment=<id>` 时默认打开面板并高亮对应串。
+   */
+  const initialCommentId = useMemo(() => new URLSearchParams(window.location.search).get("comment"), []);
+  const [commentsOpen, setCommentsOpen] = useState(() => Boolean(initialCommentId));
+  const [comments, setComments] = useState<BoardComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState<string | null>(null);
+  const [commentDraftAnchor, setCommentDraftAnchor] = useState<CommentAnchorInput | null>(null);
+  const [commentPickMode, setCommentPickMode] = useState(false);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(initialCommentId);
+  /** 从通知跳转进来只自动定位一次，之后用户手动缩放 / 平移不再抢视口 */
+  const autoLocatedCommentRef = useRef<string | null>(null);
+  /** 锚点浮标要跟随元素移动 / 视口平移：低频重渲染一次，重算屏幕坐标 */
+  const [, setCommentTick] = useState(0);
   /** 顶栏头像栈是「在线协作者」列表视图的入口；面板本身只展示 presence，不参与分享流程 */
   const [presenceOpen, setPresenceOpen] = useState(false);
   const presenceAnchorRef = useRef<HTMLButtonElement | null>(null);
@@ -571,6 +618,33 @@ export function BoardPage({ boardId }: { boardId: string }) {
     };
   }, [boardId]);
 
+  /** 拉整板评论：面板打开、锚点浮标与通知跳转都复用同一份数据。 */
+  const loadComments = useCallback(async (silent = false) => {
+    if (!silent) setCommentsLoading(true);
+    setCommentsError(null);
+    const res = await fetchComments(boardId);
+    if (!silent) setCommentsLoading(false);
+    if (!res.ok) {
+      setCommentsError("评论加载失败，请稍后重试。");
+      return;
+    }
+    setComments(res.data.comments);
+  }, [boardId]);
+
+  useEffect(() => {
+    if (shareGate !== "ready" || !scene) return;
+    void loadComments();
+    // 其它协作者的评论不实时推送，面板外的浮标也靠这个轮询收敛
+    const timer = window.setInterval(() => void loadComments(true), 30_000);
+    return () => window.clearInterval(timer);
+  }, [shareGate, scene, loadComments]);
+
+  useEffect(() => {
+    if (comments.length === 0) return;
+    const timer = window.setInterval(() => setCommentTick((tick) => tick + 1), 300);
+    return () => window.clearInterval(timer);
+  }, [comments.length]);
+
   const submitSharePassword = useCallback(
     async (password: string) => {
       const token = initialShareTokenRef.current;
@@ -604,6 +678,345 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const readonly = requestedViewOnly;
   const isGuest = storeState?.authenticated === false;
   const user = storeState?.user ?? null;
+  /**
+   * 评论能力：登录成员 / 所有者服务端一律返回全量能力位（shareCaps 为 null）；
+   * 分享会话则按 cookie 恢复的 `comment` 决定，只读链接默认具备。
+   */
+  const canComment = shareCaps ? shareCaps.includes("comment") : true;
+
+  /* ------------------------------------------------------------------
+   * 演示模式：Frame 播放 + 观众跟随 + 激光同步
+   * ------------------------------------------------------------------ */
+  const presentation = collabState?.presentation ?? null;
+  const isPresenter = presentation?.isPresenter ?? false;
+  const isWatchingPresentation = Boolean(presentation && !presentation.isPresenter);
+  const [presentSetupOpen, setPresentSetupOpen] = useState(false);
+  const [presentOrder, setPresentOrder] = useState<string[]>([]);
+  const [followPresenter, setFollowPresenter] = useState(true);
+  const [laserOn, setLaserOn] = useState(false);
+  const lastLaserRef = useRef({ x: 0, y: 0 });
+  /** 键盘 / 定时器闭包读最新演示状态，避免 viewport 每帧更新导致监听器反复重绑 */
+  const presentationRef = useRef(presentation);
+  presentationRef.current = presentation;
+  const fullscreenRequestedRef = useRef(false);
+
+  /** 画布上的 Frame 列表：随场景 op / 远端同步更新，按位置给出默认播放顺序 */
+  const sceneFrames = useMemo(
+    () => collectPresentationFrames(apiRef.current?.getSceneElements() ?? []),
+    // 场景水位变化（本地提交 / 远端应用 / 初次加载）时重算；光标帧不会触发这里
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [api, collabState?.lastApplySeq, collabState?.submittedOps, scene],
+  );
+
+  const fitPresentationFrame = useCallback(
+    (frameId: string | null, broadcast: boolean) => {
+      const canvasApi = apiRef.current;
+      if (!canvasApi) return;
+      const frame = sceneFrames.find((item) => item.id === frameId) ?? sceneFrames[0];
+      if (!frame) return;
+      const rect = measureVisibleCanvas();
+      if (!rect) return;
+      const appState = canvasApi.getAppState();
+      const plan = planFrameViewport({
+        frame,
+        rect,
+        offsetLeft: appState.offsetLeft,
+        offsetTop: appState.offsetTop,
+      });
+      if (!plan) return;
+      canvasApi.updateScene({
+        appState: {
+          zoom: { value: plan.zoom as NormalizedZoomValue },
+          scrollX: plan.scrollX,
+          scrollY: plan.scrollY,
+        },
+      });
+      canvasApi.refresh();
+      if (!broadcast) return;
+      window.requestAnimationFrame(() => {
+        const current = canvasApi.getAppState();
+        storeRef.current?.sendPresentationViewport({
+          zoom: current.zoom.value,
+          scrollX: current.scrollX,
+          scrollY: current.scrollY,
+        });
+      });
+    },
+    [sceneFrames],
+  );
+
+  const applyPresentationViewport = useCallback(
+    (viewport: { zoom: number; scrollX: number; scrollY: number }) => {
+      const canvasApi = apiRef.current;
+      if (!canvasApi) return;
+      const appState = canvasApi.getAppState();
+      const next = {
+        zoom: clampPresentationZoom(viewport.zoom),
+        scrollX: viewport.scrollX,
+        scrollY: viewport.scrollY,
+      };
+      const changed = viewportChanged(
+        { zoom: appState.zoom.value, scrollX: appState.scrollX, scrollY: appState.scrollY },
+        next,
+      );
+      if (!changed) {
+        return;
+      }
+      canvasApi.updateScene({
+        appState: {
+          zoom: { value: next.zoom as NormalizedZoomValue },
+          scrollX: next.scrollX,
+          scrollY: next.scrollY,
+        },
+      });
+      canvasApi.refresh();
+    },
+    [],
+  );
+
+  // Frame 播放顺序：面板打开期间保持与当前画布上的 Frame 同步（新画 / 删除的自动补齐 / 移除）
+  useEffect(() => {
+    if (!presentSetupOpen) return;
+    setPresentOrder((prev) => {
+      const ids = sceneFrames.map((frame) => frame.id);
+      const kept = prev.filter((id) => ids.includes(id));
+      const missing = ids.filter((id) => !kept.includes(id));
+      const next = [...kept, ...missing];
+      return next.length === prev.length && next.every((id, index) => id === prev[index]) ? prev : next;
+    });
+  }, [presentSetupOpen, sceneFrames]);
+
+  // 新一轮演示：重置激光 / 面板；观众默认进入跟随（自己拖动后退出）
+  useEffect(() => {
+    if (!presentation) {
+      setLaserOn(false);
+      return;
+    }
+    setPresentSetupOpen(false);
+    setLaserOn(false);
+    if (!presentation.isPresenter) setFollowPresenter(true);
+    // 只在 startedAt 变化时执行；视口更新不重置跟随开关
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presentation?.startedAt]);
+
+  // 切换 Frame：演示者自动缩放并广播视口；跟随中的观众本地缩放到同一 Frame
+  const lastPresentedFrameRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!presentation) {
+      lastPresentedFrameRef.current = null;
+      return;
+    }
+    const key = `${presentation.startedAt}:${presentation.index}:${presentation.frameId ?? ""}`;
+    if (lastPresentedFrameRef.current === key) return;
+    lastPresentedFrameRef.current = key;
+    if (presentation.isPresenter) {
+      fitPresentationFrame(presentation.frameId, true);
+    } else if (followPresenter) {
+      fitPresentationFrame(presentation.frameId, false);
+    }
+  }, [
+    presentation?.startedAt,
+    presentation?.index,
+    presentation?.frameId,
+    presentation?.isPresenter,
+    followPresenter,
+    fitPresentationFrame,
+  ]);
+
+  // 观众跟随演示者平移 / 缩放
+  useEffect(() => {
+    if (!presentation || presentation.isPresenter || !followPresenter) return;
+    if (!presentation.viewport) return;
+    applyPresentationViewport(presentation.viewport);
+  }, [
+    presentation?.viewportAt,
+    presentation?.isPresenter,
+    followPresenter,
+    applyPresentationViewport,
+  ]);
+
+  // 观众从「不跟随」重新打开跟随时，立刻补上最新视角
+  useEffect(() => {
+    if (!followPresenter || !isWatchingPresentation) return;
+    const current = presentationRef.current;
+    if (!current) return;
+    if (current.viewport) applyPresentationViewport(current.viewport);
+    else fitPresentationFrame(current.frameId, false);
+  }, [followPresenter, isWatchingPresentation, applyPresentationViewport, fitPresentationFrame]);
+
+  // 演示者的平移 / 缩放实时广播（两端都走场景坐标，各自还原）
+  useEffect(() => {
+    if (!presentation?.isPresenter || !api) return;
+    const unsubscribe = api.onScrollChange(() => {
+      const appState = api.getAppState();
+      storeRef.current?.sendPresentationViewport({
+        zoom: appState.zoom.value,
+        scrollX: appState.scrollX,
+        scrollY: appState.scrollY,
+      });
+    });
+    return () => unsubscribe?.();
+  }, [presentation?.isPresenter, presentation?.startedAt, api]);
+
+  // 观众在画布上拖动 / 滚轮即退出跟随；点演示条本身不算
+  useEffect(() => {
+    if (!isWatchingPresentation || !followPresenter) return;
+    const node = canvasAreaRef.current;
+    if (!node) return;
+    const exitFollow = (event: Event) => {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".wb-present-bar")) return;
+      setFollowPresenter(false);
+    };
+    node.addEventListener("pointerdown", exitFollow, true);
+    node.addEventListener("wheel", exitFollow, { capture: true, passive: true });
+    return () => {
+      node.removeEventListener("pointerdown", exitFollow, true);
+      node.removeEventListener("wheel", exitFollow, true);
+    };
+  }, [isWatchingPresentation, followPresenter]);
+
+  // 演示者进入全屏；结束后只退出自己请求过的全屏
+  useEffect(() => {
+    if (isPresenter) {
+      fullscreenRequestedRef.current = true;
+      if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+      return;
+    }
+    if (!fullscreenRequestedRef.current) return;
+    fullscreenRequestedRef.current = false;
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => {});
+  }, [isPresenter]);
+
+  // 进出全屏会改变画布尺寸，重新拟合当前 Frame，保证「进入即适配」在尺寸稳定后仍成立
+  useEffect(() => {
+    if (!isPresenter) return;
+    const onFullscreenChange = () => {
+      const current = presentationRef.current;
+      if (current) fitPresentationFrame(current.frameId, true);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, [isPresenter, fitPresentationFrame]);
+
+  const goPresentation = useCallback((delta: number) => {
+    const current = presentationRef.current;
+    if (!current) return;
+    const total = current.frameIds.length;
+    if (total === 0) return;
+    const index = Math.max(0, Math.min(current.index + delta, total - 1));
+    if (index === current.index) return;
+    storeRef.current?.gotoPresentationFrame(index, current.frameIds[index] ?? null);
+  }, []);
+
+  // 键盘：←/→ 或 PageUp/PageDown 翻页，L 切激光，Esc 结束
+  useEffect(() => {
+    if (!isPresenter) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        storeRef.current?.endPresentation();
+        return;
+      }
+      if (event.key === "ArrowRight" || event.key === "PageDown") {
+        event.preventDefault();
+        goPresentation(1);
+        return;
+      }
+      if (event.key === "ArrowLeft" || event.key === "PageUp") {
+        event.preventDefault();
+        goPresentation(-1);
+        return;
+      }
+      if (event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        setLaserOn((value) => !value);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [isPresenter, goPresentation]);
+
+  // 关闭激光时立刻通知服务端（带最后坐标，服务端只认 active=false）
+  useEffect(() => {
+    if (!isPresenter || laserOn) return;
+    const last = lastLaserRef.current;
+    storeRef.current?.sendPresentationLaser(last.x, last.y, false);
+  }, [laserOn, isPresenter]);
+
+  const beginPresentation = () => {
+    const ordered = orderPresentationFrames(sceneFrames, presentOrder);
+    if (ordered.length === 0) return;
+    setPresentSetupOpen(false);
+    storeRef.current?.startPresentation(ordered.map((frame) => frame.id));
+  };
+
+  /** 定位到评论锚点：元素锚点滚到元素并选中；失效 / 点锚点滚到场景坐标。 */
+  const locateComment = (comment: BoardComment) => {
+    const canvasApi = apiRef.current;
+    if (!canvasApi) return;
+    if (comment.anchorType === "element" && comment.elementId) {
+      const element = canvasApi
+        .getSceneElements()
+        .find((item) => item.id === comment.elementId && !item.isDeleted);
+      if (element) {
+        canvasApi.scrollToContent(element, { fitToViewport: true, viewportZoomFactor: 0.6, animate: true });
+        canvasApi.updateScene({ appState: { selectedElementIds: { [element.id]: true } } });
+        return;
+      }
+    }
+    const rect = measureVisibleCanvas();
+    if (!rect) return;
+    const appState = canvasApi.getAppState();
+    const scale = appState.zoom.value || 1;
+    canvasApi.updateScene({
+      appState: {
+        scrollX: (rect.left + rect.width / 2 - appState.offsetLeft) / scale - comment.anchorX,
+        scrollY: (rect.top + rect.height / 2 - appState.offsetTop) / scale - comment.anchorY,
+      },
+    });
+  };
+
+  /** 点选画布：命中元素则挂元素锚点，否则落固定坐标。 */
+  const pickCommentAnchor = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const canvasApi = apiRef.current;
+    if (!canvasApi) return;
+    const { x, y } = viewportCoordsToSceneCoords(
+      { clientX: event.clientX, clientY: event.clientY },
+      canvasApi.getAppState(),
+    );
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const elements = canvasApi.getSceneElements();
+    const hit = hitTestElement(elements, x, y);
+    if (hit) {
+      const offset = elementAnchorOffset(hit, x, y);
+      setCommentDraftAnchor({
+        type: "element",
+        elementId: hit.id,
+        x: hit.x,
+        y: hit.y,
+        offsetX: offset.offsetX,
+        offsetY: offset.offsetY,
+      });
+    } else {
+      setCommentDraftAnchor({ type: "point", x, y });
+    }
+    setCommentPickMode(false);
+    setCommentsOpen(true);
+  };
+
+  // 通知跳转 `?comment=<评论 id>`：回复 id 归到根串，并自动定位一次锚点
+  useEffect(() => {
+    if (!initialCommentId || comments.length === 0) return;
+    if (autoLocatedCommentRef.current === initialCommentId) return;
+    const target = comments.find((comment) => comment.id === initialCommentId);
+    if (!target) return;
+    autoLocatedCommentRef.current = initialCommentId;
+    setActiveCommentId(target.rootId);
+    const root =
+      target.rootId === target.id ? target : comments.find((comment) => comment.id === target.rootId) ?? target;
+    locateComment(root);
+  }, [comments, initialCommentId]);
   /**
    * 本机记录归属：登录用户用自己的 key，游客用游客 key。
    * 身份握手完成前是 null——此时既不读也不写，避免把已登录白板误记进游客列表。
@@ -645,7 +1058,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
 
   // 容器尺寸变化 / 属性面板开合 / 窄屏浮层切换后，把内容重新 fit 回可视区（空画布、交互中自动跳过）。
   // 素材库不进 layoutKey：按约定「盖住就让它盖住」，开关素材库不触发任何 zoom 变化。
-  useFitViewportOnResize(api, canvasAreaRef, `${inspectorVisible}|${narrowInspector}`);
+  // 演示期间视口由演示者驱动（Frame 拟合 / 跟随），禁用容器尺寸自动 fit，避免两边抢视口。
+  useFitViewportOnResize(api, canvasAreaRef, `${inspectorVisible}|${narrowInspector}`, !presentation);
 
   const pickerRef = useRef<HTMLInputElement | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -793,9 +1207,9 @@ export function BoardPage({ boardId }: { boardId: string }) {
   };
 
   /**
-   * 导出（§13.3）：顶栏下拉，PNG / SVG 纯客户端生成，PDF 交服务端封装。
-   * 只要当前页面能打开这块板（有读权限），三种格式都可用：游客、只读成员不额外收口，
-   * 仅在「画布 API 未就绪」或「正在导出」时禁用。
+   * 导出（§13.3）：顶栏下拉，PNG / SVG 纯客户端生成；PDF / PPTX 交服务端。
+   * 多 Frame 可按 Frame 分页；大板超过单张 24MP 时自动改走异步分块任务。
+   * 只要当前页面能打开这块板（有读权限且具备 export 能力位）即可导出。
    */
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -803,7 +1217,76 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const [exportTransparent, setExportTransparent] = useState(false);
   /** 服务端像素闸门命中后的可操作提示：改用 1 倍重试，或取消 */
   const [exportPixelLimit, setExportPixelLimit] = useState<{ message: string } | null>(null);
+  /** 异步导出任务：提交后可离开页面，回来继续轮询/下载 */
+  const [exportJob, setExportJob] = useState<ExportJobView | null>(null);
   const exportRef = useRef<HTMLDivElement | null>(null);
+  const exportJobTimerRef = useRef<number | null>(null);
+  const exportJobAutoRef = useRef<string | null>(null);
+
+  function stopExportJobTimer() {
+    if (exportJobTimerRef.current !== null) {
+      window.clearTimeout(exportJobTimerRef.current);
+      exportJobTimerRef.current = null;
+    }
+  }
+
+  async function finishExportJob(job: ExportJobView, autoDownload: boolean) {
+    if (autoDownload) {
+      const ok = await downloadExportJobFile(boardId, job);
+      if (ok) {
+        forgetExportJob(boardId, job.id);
+        setExportJob(null);
+        const pages = job.pageCount > 0 ? `（${job.pageCount} 页）` : "";
+        notify(`已导出 ${job.format.toUpperCase()}${pages}：${job.fileName}`);
+        return;
+      }
+      notify("导出完成，但下载失败，请点任务卡片里的「下载」重试");
+    }
+    rememberExportJob(boardId, job);
+    setExportJob(job);
+  }
+
+  async function pollExportJob(jobId: string) {
+    const result = await fetchExportJob(boardId, jobId);
+    if (!result.ok) {
+      if (result.status === 404 || result.status === 403) {
+        forgetExportJob(boardId, jobId);
+        setExportJob((current) => (current?.id === jobId ? null : current));
+      }
+      return;
+    }
+
+    const job = result.job;
+    rememberExportJob(boardId, job);
+    setExportJob(job);
+
+    if (job.status === "queued" || job.status === "running") {
+      stopExportJobTimer();
+      exportJobTimerRef.current = window.setTimeout(() => {
+        void pollExportJob(jobId);
+      }, 1500);
+      return;
+    }
+
+    stopExportJobTimer();
+    if (job.status === "succeeded" && exportJobAutoRef.current === jobId) {
+      exportJobAutoRef.current = null;
+      await finishExportJob(job, true);
+    }
+  }
+
+  // 回到板内：恢复上次未取走的任务，继续显示进度或下载入口。
+  useEffect(() => {
+    const latest = readLatestExportJob(boardId);
+    if (latest) {
+      setExportJob(latest);
+      if (latest.status === "queued" || latest.status === "running") {
+        void pollExportJob(latest.id);
+      }
+    }
+    return () => stopExportJobTimer();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [boardId]);
 
   useEffect(() => {
     if (!exportOpen) return;
@@ -823,11 +1306,14 @@ export function BoardPage({ boardId }: { boardId: string }) {
   }, [exportOpen]);
 
   const runExport = useCallback(
-    async (format: ExportFormat, overrides: { pdfScale?: number } = {}) => {
+    async (
+      format: ExportFormat,
+      overrides: { pdfScale?: number; scope?: "canvas" | "frames" } = {},
+    ) => {
       if (exportBusy || !api) return;
-      // PDF 走服务端封装，受 export 能力位约束；PNG / SVG 是纯客户端渲染，无法在服务端阻止。
-      if (format === "pdf" && shareCaps && !shareCaps.includes("export")) {
-        notify("当前分享链接不允许导出 PDF，可改用 PNG / SVG");
+      // PDF / PPTX 走服务端，受 export 能力位约束；PNG / SVG 是纯客户端渲染，无法在服务端阻止。
+      if ((format === "pdf" || format === "pptx") && shareCaps && !shareCaps.includes("export")) {
+        notify("当前分享链接不允许导出 PDF / PPTX，可改用 PNG / SVG");
         return;
       }
       setExportBusy(true);
@@ -836,6 +1322,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         background: exportTransparent ? "transparent" : "white",
         boardId,
         pdfScale: overrides.pdfScale,
+        scope: overrides.scope,
       });
       setExportBusy(false);
       setExportOpen(false);
@@ -844,7 +1331,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         return;
       }
       if (result.status === "failed") {
-        notify("导出没成功，请稍后再试");
+        notify(result.message ?? "导出没成功，请稍后再试");
         return;
       }
       if (result.status === "rate_limited") {
@@ -860,6 +1347,17 @@ export function BoardPage({ boardId }: { boardId: string }) {
         setExportPixelLimit({ message: result.message });
         return;
       }
+      if (result.status === "queued") {
+        rememberExportJob(boardId, result.job);
+        setExportJob(result.job);
+        exportJobAutoRef.current = result.job.id;
+        stopExportJobTimer();
+        exportJobTimerRef.current = window.setTimeout(() => {
+          void pollExportJob(result.job.id);
+        }, 800);
+        notify(`已提交导出任务（${result.job.pageCount} 页），完成后自动下载`);
+        return;
+      }
       notify(
         result.missingImages > 0
           ? `已导出 ${format.toUpperCase()}，但有 ${result.missingImages} 张图片未加载，可能缺图`
@@ -868,6 +1366,29 @@ export function BoardPage({ boardId }: { boardId: string }) {
     },
     [api, boardId, displayTitle, exportBusy, exportTransparent, notify, shareCaps, shareToken],
   );
+
+  const downloadExportJob = useCallback(
+    async (job: ExportJobView) => {
+      const ok = await downloadExportJobFile(boardId, job);
+      if (!ok) {
+        notify("下载失败，请稍后重试");
+        return;
+      }
+      forgetExportJob(boardId, job.id);
+      setExportJob((current) => (current?.id === job.id ? null : current));
+      const pages = job.pageCount > 0 ? `（${job.pageCount} 页）` : "";
+      notify(`已导出 ${job.format.toUpperCase()}${pages}：${job.fileName}`);
+    },
+    [boardId, notify],
+  );
+
+  const dismissExportJob = useCallback(() => {
+    if (!exportJob) return;
+    stopExportJobTimer();
+    exportJobAutoRef.current = null;
+    forgetExportJob(boardId, exportJob.id);
+    setExportJob(null);
+  }, [boardId, exportJob]);
 
   // 被所有者移出：只提示一次；画布已由协作层转成只读并停止重连
   const memberRemovedNotified = useRef(false);
@@ -943,6 +1464,11 @@ export function BoardPage({ boardId }: { boardId: string }) {
       bridgeRef.current?.insertImage(asset, dataUrl, point);
     },
   });
+
+  /** AI 绘图面板：入口在左侧「更多工具 · AI 绘图」 */
+  const [aiDrawOpen, setAiDrawOpen] = useState(false);
+  /** AI 可编辑图表面板：入口在左侧「更多工具 · AI 图表」，与位图生成分开 */
+  const [aiDiagramOpen, setAiDiagramOpen] = useState(false);
 
   /** 表情包插入复用普通图片的上传链路：只有登录且可编辑时才会被调用 */
   const uploadEmojiImage = useCallback(
@@ -1393,6 +1919,24 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const cursorAppState = api?.getAppState() ?? null;
   /** 方案 A：同色连接按加入顺序编号，第 2 条起显示「昵称 · 2」（纯函数，最多 40 条，无需缓存） */
   const cursorLabels = buildCursorLabels(cursors);
+  /** 演示激光点：服务端下发场景坐标，按本机视口换算到画布容器 */
+  const laser = presentation?.laser?.active ? presentation.laser : null;
+  const laserScreen =
+    laser && cursorAppState && canvasBox.width > 0
+      ? (() => {
+          const point = sceneCoordsToViewportCoords({ sceneX: laser.x, sceneY: laser.y }, cursorAppState);
+          const left = point.x - canvasBox.left;
+          const top = point.y - canvasBox.top;
+          if (left < -24 || top < -24 || left > canvasBox.width + 24 || top > canvasBox.height + 24) return null;
+          return { left, top, color: laser.color };
+        })()
+      : null;
+  const presentedFrame = presentation
+    ? (sceneFrames.find((frame) => frame.id === presentation.frameId) ?? sceneFrames[0])
+    : undefined;
+  /** 评论浮标：每 300ms 重算一次屏幕坐标，元素移动 / 视口平移都能跟上 */
+  const sceneElementsForComments = api?.getSceneElements() ?? [];
+  const commentThreads = comments.filter((comment) => !comment.parentId);
   const writer = storeState?.writer;
   const tab = storeState;
 
@@ -1408,7 +1952,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
   const loginHref = `/login?next=${encodeURIComponent(pageHref)}&from=board`;
 
   return (
-    <div className="wb-board">
+    <div className={`wb-board${presentation ? " wb-board--presenting" : ""}`}>
       {/*
         M5-3：分享会话换取中 / 需要密码 / 链接失效。
         在会话就绪前不加载画布，避免先以“无权限”状态打一堆 404。
@@ -1657,6 +2201,44 @@ export function BoardPage({ boardId }: { boardId: string }) {
                 <span className="wb-board__export-name">PDF 文档</span>
                 <span className="wb-board__export-hint">整张画布 · 白底 · 服务端生成</span>
               </button>
+              {sceneFrames.length > 0 ? (
+                <>
+                  <button
+                    className="wb-board__export-item"
+                    type="button"
+                    role="menuitem"
+                    data-testid="export-pdf-frames"
+                    title="每个 Frame 一页 · 多页 PDF · 服务端异步生成"
+                    onClick={() => void runExport("pdf", { scope: "frames" })}
+                  >
+                    <span className="wb-board__export-name">PDF · 按 Frame 分页</span>
+                    <span className="wb-board__export-hint">
+                      {sceneFrames.length} 页 · 每页按 Frame 尺寸 · 可离开页面
+                    </span>
+                  </button>
+                  <button
+                    className="wb-board__export-item"
+                    type="button"
+                    role="menuitem"
+                    data-testid="export-pptx"
+                    title="每个 Frame 一页 · PPTX 演示文稿 · 服务端异步生成"
+                    onClick={() => void runExport("pptx", { scope: "frames" })}
+                  >
+                    <span className="wb-board__export-name">PPTX 演示文稿</span>
+                    <span className="wb-board__export-hint">
+                      {sceneFrames.length} 页 · 每个 Frame 一页 · 16:9 等比适配
+                    </span>
+                  </button>
+                </>
+              ) : (
+                <div
+                  className="wb-board__export-hint"
+                  data-testid="export-pptx-unavailable"
+                  style={{ padding: "6px 10px" }}
+                >
+                  PPTX / 按 Frame 分页需要画板里先有 Frame
+                </div>
+              )}
               <div className="wb-board__export-sep" role="separator" />
               <label className="wb-board__export-toggle">
                 <input
@@ -1671,6 +2253,62 @@ export function BoardPage({ boardId }: { boardId: string }) {
             </div>
           ) : null}
         </div>
+
+        {/* 演示：仅可编辑成员可发起；只读观众只能观看 */}
+        {!readonly && (role === "owner" || role === "editor") ? (
+          <button
+            className="wb-user-chip"
+            type="button"
+            data-testid="present-open"
+            aria-label="开始演示"
+            title="开始演示（按 Frame 逐个播放）"
+            onClick={() => {
+              setPresentOrder(sceneFrames.map((frame) => frame.id));
+              setPresentSetupOpen(true);
+            }}
+          >
+            <svg width={16} height={16} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="10.5" rx="1.5" stroke="currentColor" strokeWidth="1.4" />
+              <path d="M8 6.8l4.4 2.2L8 11.2V6.8z" fill="currentColor" />
+              <path d="M10 14v2.5" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+            <span className="wb-board__share-text">演示</span>
+          </button>
+        ) : null}
+
+        {/* 评论 / 批注：所有能读板的人都能打开列表，能否发言由能力位决定 */}
+        <button
+          className="wb-user-chip"
+          type="button"
+          data-testid="comments-open"
+          aria-label="评论"
+          title="评论"
+          onClick={() => {
+            setCommentPickMode(false);
+            setCommentsOpen(true);
+          }}
+        >
+          <IconComment />
+          <span className="wb-board__share-text">评论</span>
+          {commentThreads.length > 0 ? (
+            <span className="wb-badge wb-badge--role" data-testid="comments-count">
+              {commentThreads.length}
+            </span>
+          ) : null}
+        </button>
+
+        {/* 版本历史：只读访客也能看；回滚按钮由抽屉按角色隐藏 */}
+        <button
+          className="wb-user-chip"
+          type="button"
+          data-testid="history-open"
+          aria-label="版本历史"
+          title="版本历史"
+          onClick={() => setHistoryOpen(true)}
+        >
+          <IconHistory />
+          <span className="wb-board__share-text">历史</span>
+        </button>
 
         {/* 非所有者：把当前画布内容复制成自己的新白板（登录用户；分享链接需 copy 能力位） */}
         {!isGuest && user && role !== "owner" && (!shareCaps || shareCaps.includes("copy")) ? (
@@ -1715,6 +2353,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
           )
         ) : null}
 
+        {!isGuest && user ? <NotificationBell showLabel={false} /> : null}
+
         <button
           className="wb-btn wb-btn--primary wb-btn--sm wb-board__share"
           type="button"
@@ -1743,6 +2383,45 @@ export function BoardPage({ boardId }: { boardId: string }) {
         <div className="wb-board__notice" role="status" data-testid="image-notice">
           <IconAlert />
           <span>{notice}</span>
+        </div>
+      ) : null}
+
+      {exportJob ? (
+        <div
+          className="wb-board__export-job"
+          role={exportJob.status === "failed" ? "alert" : "status"}
+          data-testid="export-job"
+        >
+          <div className="wb-board__export-job-copy">
+            <strong>{exportJobLabel(exportJob)}</strong>
+            <span>
+              {exportJob.status === "queued" || exportJob.status === "running"
+                ? `进度 ${exportJob.progress}% · 可离开页面，完成后回来下载`
+                : exportJob.status === "succeeded"
+                  ? `${exportJob.fileName} · 点击「下载」取回结果`
+                  : exportJob.error?.message ?? "导出失败，请稍后重试"}
+            </span>
+          </div>
+          {exportJob.status === "queued" || exportJob.status === "running" ? (
+            <div className="wb-board__export-job-bar" aria-hidden="true">
+              <div style={{ width: `${Math.max(2, exportJob.progress)}%` }} />
+            </div>
+          ) : null}
+          <div className="wb-board__export-job-actions">
+            {exportJob.status === "succeeded" ? (
+              <button
+                type="button"
+                className="wb-board__export-job-primary"
+                data-testid="export-job-download"
+                onClick={() => void downloadExportJob(exportJob)}
+              >
+                下载
+              </button>
+            ) : null}
+            <button type="button" data-testid="export-job-dismiss" onClick={dismissExportJob}>
+              {exportJob.status === "queued" || exportJob.status === "running" ? "隐藏" : "关闭"}
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -1816,6 +2495,8 @@ export function BoardPage({ boardId }: { boardId: string }) {
         className="wb-board__canvas"
         ref={canvasAreaRef}
         onPointerMove={(event) => {
+          // 演示条 / 面板上的移动不当作画布指针，避免激光点跳到控件下面
+          if ((event.target as HTMLElement | null)?.closest(".wb-present-bar, .wb-present-setup")) return;
           // 上报 Excalidraw 场景坐标（不是 0..1 的屏幕占比）：接收端各用各的 zoom/scroll
           // 还原，两人的视口不同也不会错位。
           const canvasApi = apiRef.current;
@@ -1826,6 +2507,15 @@ export function BoardPage({ boardId }: { boardId: string }) {
           );
           if (!Number.isFinite(x) || !Number.isFinite(y)) return;
           storeRef.current?.sendCursor(x, y);
+          if (isPresenter) {
+            lastLaserRef.current = { x, y };
+            if (laserOn) storeRef.current?.sendPresentationLaser(x, y, true);
+          }
+        }}
+        onPointerLeave={() => {
+          if (!isPresenter || !laserOn) return;
+          const last = lastLaserRef.current;
+          storeRef.current?.sendPresentationLaser(last.x, last.y, false);
         }}
       >
         <div
@@ -1836,8 +2526,10 @@ export function BoardPage({ boardId }: { boardId: string }) {
         >
           <BoardCanvas
             initialElements={scene.elements}
+            boardId={boardId}
+            fontManifest={scene.fonts}
             period={uiPeriod}
-            viewModeEnabled={readonly}
+            viewModeEnabled={readonly || Boolean(presentation)}
             shareToken={shareToken}
             onApiReady={(api, handle) => {
               apiRef.current = api;
@@ -1899,14 +2591,16 @@ export function BoardPage({ boardId }: { boardId: string }) {
                 if (pendingPack) {
                   sessionStorage.removeItem("sakura:library.insert.pack");
                   const templateOnly = pendingPack.startsWith("template:");
-                  const pack = buildPacks(listThemes(), templateOnly ? TEMPLATES : []).find(
-                    (item) => item.id === pendingPack,
-                  );
+                  const pack = buildPacks(
+                    listThemes(),
+                    templateOnly ? TEMPLATES : [],
+                    templateOnly ? COMPONENTS : [],
+                  ).find((item) => item.id === pendingPack);
                   if (pack) {
                     window.setTimeout(() => {
                       const run = async () => {
                         if (pack.kind === "template") {
-                          const inserted = insertTemplates(api, canvasAreaRef, pack.templates);
+                          const inserted = insertTemplates(api, canvasAreaRef, pack.items);
                           notify(
                             inserted
                               ? `已插入「${pack.name}」的 ${inserted} 个模板`
@@ -1930,6 +2624,35 @@ export function BoardPage({ boardId }: { boardId: string }) {
                 }
               } catch {
                 // storage 不可用时忽略
+              }
+              // 从「新建白板」模板选择进入：画布就绪后把所选模板 / 主题包落成一屏初始内容。
+              // 与素材库整包插入共用同一条链路，落图后由协作层正常提交 op。
+              try {
+                const seed = takeNewBoardSeed();
+                if (seed) {
+                  window.setTimeout(() => {
+                    const run = async () => {
+                      if (seed.kind === "template") {
+                        const template = templateOfSeed(seed);
+                        if (template) insertTemplates(api, canvasAreaRef, [template]);
+                        return;
+                      }
+                      const pack = packOfSeed(seed.packId);
+                      if (!pack) return;
+                      if (pack.kind === "template") {
+                        insertTemplates(api, canvasAreaRef, pack.items);
+                      } else {
+                        await insertEmojiPack(api, canvasAreaRef, pack.assets);
+                      }
+                    };
+                    void run().catch((err) => {
+                      console.warn("[newboard] 模板落图失败", err);
+                      notify("模板没有落上，请重试或重新选择");
+                    });
+                  }, 420);
+                }
+              } catch {
+                // sessionStorage 不可用时直接落到空白板
               }
             }}
             onOps={(ops) => {
@@ -1956,6 +2679,20 @@ export function BoardPage({ boardId }: { boardId: string }) {
             activeTool={uiState.tool}
             locked={uiState.locked}
             disabled={readonly}
+            onOpenAiDraw={() => {
+              if (!canUpload) {
+                notify(isGuest ? "登录后才能使用 AI 绘图" : "只读白板上不能使用 AI 绘图");
+                return;
+              }
+              setAiDrawOpen(true);
+            }}
+            onOpenAiDiagram={() => {
+              if (!canUpload) {
+                notify(isGuest ? "登录后才能使用 AI 图表" : "只读白板上不能使用 AI 图表");
+                return;
+              }
+              setAiDiagramOpen(true);
+            }}
           />
         ) : null}
 
@@ -2116,6 +2853,67 @@ export function BoardPage({ boardId }: { boardId: string }) {
             </div>
           );
         })}
+
+        {/* 演示激光点：所有观众（含演示者本人）看到同一位置 */}
+        {laserScreen ? (
+          <div
+            className="wb-laser-dot"
+            data-testid="laser-dot"
+            aria-hidden="true"
+            style={
+              {
+                left: laserScreen.left,
+                top: laserScreen.top,
+                "--laser-color": laserScreen.color,
+              } as CSSProperties
+            }
+          />
+        ) : null}
+
+        {/* 评论锚点：元素锚点用当前元素位置重算；失效锚点显示为虚线并保留最后位置 */}
+        {cursorAppState && canvasBox.width > 0
+          ? commentThreads.map((comment, index) => {
+              const position = markerScenePosition(comment, sceneElementsForComments);
+              const point = sceneCoordsToViewportCoords(
+                { sceneX: position.x, sceneY: position.y },
+                cursorAppState,
+              );
+              const left = point.x - canvasBox.left;
+              const top = point.y - canvasBox.top;
+              if (left < -32 || top < -32 || left > canvasBox.width + 32 || top > canvasBox.height + 32) {
+                return null;
+              }
+              return (
+                <button
+                  key={comment.id}
+                  type="button"
+                  className={`wb-comment-marker${position.invalidated ? " wb-comment-marker--invalid" : ""}${
+                    comment.id === activeCommentId ? " wb-comment-marker--active" : ""
+                  }`}
+                  style={{ left, top }}
+                  data-testid="comment-marker"
+                  data-invalidated={position.invalidated ? "1" : "0"}
+                  title={position.invalidated ? "锚点元素已删除（评论仍保留）" : `${comment.authorName} 的评论`}
+                  onClick={() => {
+                    setActiveCommentId(comment.id);
+                    setCommentsOpen(true);
+                  }}
+                >
+                  {position.invalidated ? "!" : index + 1}
+                </button>
+              );
+            })
+          : null}
+
+        {/* 评论点选模式：透明层接管点击，避免同时改动画布选择 */}
+        {commentPickMode ? (
+          <div
+            className="wb-comment-pick"
+            data-testid="comment-pick-layer"
+            onClick={pickCommentAnchor}
+            role="presentation"
+          />
+        ) : null}
       </div>
 
       {/* 状态条：桌面可见，移动端隐藏；同时承载验收用的调试读数 */}
@@ -2164,6 +2962,47 @@ export function BoardPage({ boardId }: { boardId: string }) {
         />
       ) : null}
 
+      {commentsOpen ? (
+        <CommentsPanel
+          boardId={boardId}
+          comments={comments}
+          loading={commentsLoading}
+          error={commentsError}
+          canComment={canComment}
+          activeId={activeCommentId}
+          draftAnchor={commentDraftAnchor}
+          pickMode={commentPickMode}
+          onStartPick={() => setCommentPickMode(true)}
+          onCancelPick={() => setCommentPickMode(false)}
+          onClearDraft={() => setCommentDraftAnchor(null)}
+          onLocate={locateComment}
+          onPosted={(comment) => {
+            setActiveCommentId(comment.rootId);
+            setCommentDraftAnchor(null);
+            setCommentPickMode(false);
+            void loadComments();
+          }}
+          onRefresh={() => void loadComments()}
+          onClose={() => {
+            setCommentsOpen(false);
+            setCommentPickMode(false);
+          }}
+        />
+      ) : null}
+
+      {historyOpen ? (
+        <HistoryDrawer
+          boardId={boardId}
+          canRollback={!readonly && (role === "owner" || role === "editor")}
+          onClose={() => setHistoryOpen(false)}
+          onRolledBack={({ targetSeq, changeCount }) => {
+            notify(`已回滚到版本 #${targetSeq}（改动 ${changeCount} 个元素）`);
+            // 正常情况下 board:reset 已触发整板重载；这里兜底再同步一次
+            storeRef.current?.syncNow();
+          }}
+        />
+      ) : null}
+
       {copyOpen && !isGuest && user && role !== "owner" && (!shareCaps || shareCaps.includes("copy")) ? (
         <CopyBoardDialog
           boardId={boardId}
@@ -2182,6 +3021,38 @@ export function BoardPage({ boardId }: { boardId: string }) {
             bridgeRef.current?.replaceElements(elements);
             setCloudOpen(false);
             notify(`已从「${title}」载入画布`);
+          }}
+        />
+      ) : null}
+
+      {aiDrawOpen && canUpload ? (
+        <AiDrawDialog
+          boardId={boardId}
+          onClose={() => setAiDrawOpen(false)}
+          onGenerated={(asset) => {
+            setAiDrawOpen(false);
+            void fetchAssetAsDataUrl(asset.id, shareToken)
+              .then(({ dataUrl }) => {
+                bridgeRef.current?.insertImage(asset, dataUrl, null);
+                notify("AI 图片已插入画布");
+              })
+              .catch(() => notify("图片已生成，但读取失败，请刷新后重试"));
+          }}
+        />
+      ) : null}
+
+      {aiDiagramOpen && canUpload ? (
+        <AiDiagramDialog
+          boardId={boardId}
+          onClose={() => setAiDiagramOpen(false)}
+          onGenerated={(plan) => {
+            setAiDiagramOpen(false);
+            const inserted = bridgeRef.current?.insertAiDiagram(plan);
+            if (inserted) {
+              notify(`已生成「${AI_DIAGRAM_KIND_LABEL[plan.kind]}」，可直接编辑`);
+            } else {
+              notify("图表已生成，但插入画布失败，请重试");
+            }
           }}
         />
       ) : null}
@@ -2209,6 +3080,33 @@ export function BoardPage({ boardId }: { boardId: string }) {
             setPublicSaveOpen(false);
             notify(`已保存到「${result.title}」`);
           }}
+        />
+      ) : null}
+
+      {presentSetupOpen ? (
+        <PresentationSetup
+          frames={sceneFrames}
+          order={presentOrder}
+          onOrderChange={setPresentOrder}
+          onStart={beginPresentation}
+          onClose={() => setPresentSetupOpen(false)}
+        />
+      ) : null}
+
+      {presentation ? (
+        <PresentationBar
+          mode={isPresenter ? "presenter" : "viewer"}
+          presenterName={presentation.presenterDisplayName}
+          index={presentation.index}
+          total={presentation.frameIds.length}
+          frameName={presentationFrameLabel(presentedFrame, presentation.index)}
+          laserOn={laserOn}
+          following={followPresenter}
+          onPrev={() => goPresentation(-1)}
+          onNext={() => goPresentation(1)}
+          onToggleLaser={() => setLaserOn((value) => !value)}
+          onToggleFollow={() => setFollowPresenter((value) => !value)}
+          onExit={() => storeRef.current?.endPresentation()}
         />
       ) : null}
 

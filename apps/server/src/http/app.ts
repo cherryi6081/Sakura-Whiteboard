@@ -10,17 +10,24 @@ import { accountSecurityRouter } from './routes/accountSecurity.js';
 import { guestRouter } from './routes/guest.js';
 import { publicBoardRouter } from './routes/publicBoard.js';
 import { sharesRouter } from './routes/shares.js';
+import { exportsRouter } from './routes/exports.js';
 import { shareSessionsRouter } from './routes/shareSessions.js';
 import { boardMembersRouter } from './routes/boardMembers.js';
 import { editRequestsRouter } from './routes/editRequests.js';
 import { copyBoardRouter } from './routes/copyBoard.js';
 import { boardThumbnailsRouter } from './routes/boardThumbnails.js';
 import { assetsRouter } from './routes/assets.js';
+import { aiImagesRouter } from './routes/aiImages.js';
+import { aiDiagramsRouter } from './routes/aiDiagrams.js';
 import { avatarRouter } from './routes/avatar.js';
 import { trashRouter } from './routes/trash.js';
+import { historyRouter } from './routes/history.js';
 import { spacesRouter } from './routes/spaces.js';
 import { libraryThemesRouter } from './routes/libraryThemes.js';
+import { libraryFontsRouter } from './routes/libraryFonts.js';
 import { libraryPacksRouter } from './routes/libraryPacks.js';
+import { commentsRouter } from './routes/comments.js';
+import { notificationsRouter } from './routes/notifications.js';
 import { attachIdentity } from '../auth/identity.js';
 import { errorHandler, notFound } from './middlewares/error.js';
 import { securityHeaders } from './middlewares/securityHeaders.js';
@@ -66,17 +73,29 @@ export function createApp() {
   app.use('/api', guestRouter);
   app.use('/api', publicBoardRouter);
   app.use('/api', sharesRouter);
+  // 异步导出任务：/boards/:id/exports 需要在 boardsRouter 之前匹配
+  app.use('/api', exportsRouter);
   app.use('/api', shareSessionsRouter);
   app.use('/api', boardMembersRouter);
   app.use('/api', editRequestsRouter);
   app.use('/api', copyBoardRouter);
   app.use('/api', boardThumbnailsRouter);
   app.use('/api', assetsRouter);
+  // AI 绘图：/boards/:id/ai-images 需要在 boardsRouter 之前挂载
+  app.use('/api', aiImagesRouter);
+  // AI 可编辑图表：/boards/:id/ai-diagrams 同样需要在 boardsRouter 之前挂载
+  app.use('/api', aiDiagramsRouter);
   // 必须在 boardsRouter 之前：/boards/trash 不能被 /boards/:id 抢先解析
   app.use('/api', trashRouter);
   app.use('/api', spacesRouter);
   app.use('/api', libraryThemesRouter);
+  app.use('/api', libraryFontsRouter);
   app.use('/api', libraryPacksRouter);
+  app.use('/api', notificationsRouter);
+  // 评论：/boards/:id/comments 需要在 boardsRouter 之前匹配
+  app.use('/api', commentsRouter);
+  // 版本历史：/boards/:id/history 需要在 boardsRouter 之前匹配
+  app.use('/api', historyRouter);
   app.use('/api', boardsRouter);
 
   mountWeb(app);

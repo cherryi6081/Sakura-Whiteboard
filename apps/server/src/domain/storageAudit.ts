@@ -55,12 +55,14 @@ const emptyKindCounts = (): Record<StorageKeyKind, number> => ({
   thumbnail: 0,
   avatar: 0,
   library: 0,
+  font: 0,
 });
 const emptyOrphanKindCounts = (): Record<StorageKeyKind | 'unknown', number> => ({
   asset: 0,
   thumbnail: 0,
   avatar: 0,
   library: 0,
+  font: 0,
   unknown: 0,
 });
 

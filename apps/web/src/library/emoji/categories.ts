@@ -10,11 +10,40 @@ import { CATALOG_THEMES } from "./handbookCatalog.generated";
 
 const BUILTIN_HANDBOOK_SLUGS = ["pink", "manga", "crystal"] as const;
 
+/** 表情包批次：目录项里这些是表情包，其余目录项仍归手账素材。 */
+const CATALOG_EMOJI_SLUGS = new Set([
+  "jili-1-3",
+  "l330",
+  "larme-my-melody",
+  "monamhee-friends-life",
+  "zanmang-loopy-ver10",
+  "sylvanian-cutout-2",
+  // 2026-12-07 从 12-6、12-7 导入的十八个表情包
+  "dog-lies-down",
+  "chuguming-pink",
+  "meomeo-couple-6",
+  "k1502",
+  "mini-opanchu-usagi",
+  "soft-fluffy-fairy",
+  "ttyottyo-four-cut",
+  "l1054",
+  "l478",
+  "jirai-neon-icons",
+  "youyou-family",
+  "sylvanian-static-collection",
+  "mini-chubby-rabbit-bbanggle",
+  "flap-flap-bunny",
+  "moving-fuwamochi-usachan",
+  "love-death",
+  "newjeans",
+  "hyaluronic-duck",
+]);
+
 const HANDBOOK_THEME_SLUGS = new Set<string>([
   ...BUILTIN_HANDBOOK_SLUGS,
   ...HANDBOOK_THEMES.map((seed) => seed.slug),
   // 2026-11-29 / 2026-12-01 导入的目录项：添加后同样落在画板侧栏的「手账素材」下
-  ...CATALOG_THEMES.map((seed) => seed.slug),
+  ...CATALOG_THEMES.map((seed) => seed.slug).filter((slug) => !CATALOG_EMOJI_SLUGS.has(slug)),
 ]);
 
 export function isHandbookCategorySlug(slug: string | null | undefined): boolean {

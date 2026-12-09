@@ -5,7 +5,7 @@
  * 一个自包含的 SVG 文件，保证「文件数 = 包内条目数」。
  */
 import { PALETTE, type Palette } from "../spec";
-import type { Template } from "./index";
+import type { Graphic } from "./index";
 
 type AnyEl = Record<string, any>;
 
@@ -182,7 +182,7 @@ function renderEl(el: AnyEl, palette: Palette): string {
   }
 }
 
-function build(template: Template) {
+function build(template: Graphic) {
   const key = `${template.cat}.${template.slug}`;
   const hit = cache.get(key);
   if (hit) return hit;
@@ -223,15 +223,15 @@ function build(template: Template) {
   return result;
 }
 
-export function templateSvg(template: Template): string {
+export function templateSvg(template: Graphic): string {
   return build(template).svg;
 }
 
-export function templateSvgDataUrl(template: Template): string {
+export function templateSvgDataUrl(template: Graphic): string {
   return build(template).dataUrl;
 }
 
-export function templateBytes(template: Template): number {
+export function templateBytes(template: Graphic): number {
   return build(template).bytes;
 }
 
@@ -245,7 +245,7 @@ export function safeFilePart(value: string): string {
 }
 
 export function templateFileEntry(
-  template: Template,
+  template: Graphic,
   packName: string,
   index: number,
 ): { name: string; data: Uint8Array } {

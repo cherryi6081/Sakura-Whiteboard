@@ -33,11 +33,19 @@
   --lib-trim-c: 44%;
   --lib-petal: 4%;
 
-  /* 缩略图纸托（仅白天）：暖纸环 + 淡投影。夜间不加纸托，保持纯棋盘。 */
+  /* 缩略图纸托（仅白天）：暖纸环 + 淡投影。夜间不加纸托，保持纯色底。 */
   --thumb-tray: #f2e7d5;
   --thumb-tray-shadow:
     0 1px 2px rgba(74, 52, 40, 0.08),
     0 6px 14px rgba(74, 52, 40, 0.10);
+
+  /* 缩略图底衬（预置素材多是透明 PNG）：暖米灰纸底 / 深梅底。
+     不再用透明棋盘：棋盘会被读成「背景透明」，白、浅粉素材在近白格上
+     几乎没有轮廓。有色的底只垫在素材后面，不裁剪、不遮挡元素。
+     浅色底取中性暖灰（#e5ded8），不偏粉、比纸托的暖白深一档，
+     白色 / 浅粉素材仍有轮廓；夜间仍保留低饱和玫瑰底。 */
+  --lib-thumb-bg: #e5ded8;
+  --lib-thumb-bg-dark: color-mix(in srgb, var(--neutral-900) 78%, var(--rose-900));
 }
 
 :root[data-theme="night"] .wb-libpage {
@@ -45,6 +53,9 @@
   --lib-glow: 21%;
   --lib-trim-c: 52%;
   --lib-petal: 5%;
+  /* 夜间纸面本身很暗，浅色底衬降到 40% 玫瑰，避免几十块亮格子发光；
+     仍比深色底衬亮一档，白 / 浅粉素材照样有轮廓。 */
+  --lib-thumb-bg: color-mix(in srgb, var(--rose-300) 40%, var(--surface-raised));
 }
 
 /* 通栏装饰层：覆盖整页宽度（含左右两侧），纯背景，不参与点击、无动画。 */
@@ -711,9 +722,9 @@
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
-  /* B 方案：透明棋盘格。默认浅色；包卡右上角的明暗切换通过
-     [data-backing="dark"] 换成深色棋盘（见下方），不改格子尺寸。 */
-  background: repeating-conic-gradient(#fbf9fa 0% 25%, #efe9ec 0% 50%) 50% / 14px 14px;
+  /* 有色的纸底（见 --lib-thumb-bg），不再用透明棋盘；深色底衬由
+     包卡 / 详情封面上的 [data-backing="dark"] 切换（见下方）。 */
+  background: var(--lib-thumb-bg);
 }
 
 .wb-libpage__cellinner {
@@ -762,6 +773,18 @@
   font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.04em;
+}
+
+/* 新上架角标：与包类型并列，素材册首页置顶的包先用它提醒用户 */
+.wb-libpage__packnew {
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: var(--rose-600);
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
 }
 
 .wb-libpage__packgif {
@@ -1127,6 +1150,37 @@
   margin-top: 12px;
 }
 
+.wb-libpage__legal {
+  display: grid;
+  gap: 4px;
+  max-width: 680px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.wb-libpage__legal > div {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr);
+  gap: 8px;
+  font-size: 10.5px;
+  line-height: 1.6;
+}
+
+.wb-libpage__legal dt {
+  color: var(--ink-faint);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+}
+
+.wb-libpage__legal dd {
+  margin: 0;
+  color: var(--ink-muted);
+}
+
 .wb-libpage__tags span {
   padding: 2px 8px;
   border-radius: var(--radius-pill);
@@ -1265,8 +1319,8 @@
   place-items: center;
   aspect-ratio: 1 / 1;
   overflow: hidden;
-  /* 与封面缩略图格统一：默认浅色棋盘格，深色由包级 data-backing 切换。 */
-  background: repeating-conic-gradient(#fbf9fa 0% 25%, #efe9ec 0% 50%) 50% / 14px 14px;
+  /* 与封面缩略图格统一：玫瑰色纸底，深色由包级 data-backing 切换。 */
+  background: var(--lib-thumb-bg);
 }
 
 .wb-libpage__thumb img {
@@ -1275,14 +1329,14 @@
   object-fit: contain;
 }
 
-/* B 方案 · 深色棋盘：只影响该包（data-backing 挂在包卡 / 详情封面上），
-   不跟整页主题走。深色素材切到深色棋盘能看清轮廓，浅色素材切回浅色。 */
+/* 深色底衬：只影响该包（data-backing 挂在包卡 / 详情封面上），
+   不跟整页主题走。深色素材切到深色底衬能看清轮廓，浅色素材切回浅色。 */
 [data-backing="dark"] .wb-libpage__cell,
 [data-backing="dark"] .wb-libpage__thumb {
-  background: repeating-conic-gradient(#242e42 0% 25%, #1a2232 0% 50%) 50% / 14px 14px;
+  background: var(--lib-thumb-bg-dark);
 }
 
-/* 仅白天：在棋盘外垫一层暖纸托（3px 纸环 + 淡投影），夜间隔空、保持纯棋盘。
+/* 仅白天：在色底外垫一层暖纸托（3px 纸环 + 淡投影），夜间隔空、保持纯色底。
    纸托用外侧 box-shadow 绘制，不进盒模型、不裁剪内容，格子尺寸与取景不变；
    与包卡右上角的明暗切换互不影响。 */
 :root:not([data-theme="night"]) .wb-libpage__cell,
@@ -1584,8 +1638,7 @@
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-md);
-  background:
-    repeating-conic-gradient(#fbf9fa 0% 25%, #efe9ec 0% 50%) 50% / 18px 18px;
+  background: var(--lib-thumb-bg);
 }
 
 .wb-libpage__stage img {
@@ -1678,7 +1731,7 @@
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: 8px;
-  background: repeating-conic-gradient(#fbf9fa 0% 25%, #efe9ec 0% 50%) 50% / 12px 12px;
+  background: var(--lib-thumb-bg);
 }
 
 .wb-libpage__relcell img {
@@ -1729,6 +1782,53 @@
   font-size: 12px;
   box-shadow: var(--shadow-2);
   transform: translateX(-50%);
+}
+
+/* ---------- 字体素材卡 ---------- */
+
+/* 字体卡沿用主题包卡外观，封面换成整幅字样预览图（构建期生成，不加载字体文件） */
+.wb-libpage__pack--font {
+  /* 489 款字体同时进 DOM 时，离屏卡片跳过绘制，滚动更稳 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
+}
+
+.wb-libpage__pack--font .wb-libpage__packcover {
+  display: block;
+  padding: 0;
+  background: var(--lib-thumb-bg);
+}
+
+.wb-libpage__fontcoverimg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  box-sizing: border-box;
+  object-fit: contain;
+}
+
+.wb-libpage__fontfallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+  color: var(--ink-strong);
+  font-size: 34px;
+  line-height: 1.2;
+  text-align: center;
+  word-break: break-word;
+}
+
+/* 字体详情：预览图在抽屉里完整展示，不裁切 */
+.wb-libpage__stage--font img {
+  width: 100%;
+  height: 100%;
+  padding: 14px;
+  box-sizing: border-box;
+  object-fit: contain;
 }
 
 /* ---------- 响应式 ---------- */
@@ -1901,6 +2001,15 @@
     height: 96px;
     gap: 4px;
     padding: 6px;
+  }
+
+  .wb-libpage__pack--font .wb-libpage__packcover {
+    height: 96px;
+    padding: 0;
+  }
+
+  .wb-libpage__fontcoverimg {
+    padding: 8px;
   }
 
   .wb-libpage__packtags {

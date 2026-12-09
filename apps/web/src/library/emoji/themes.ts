@@ -14,6 +14,7 @@ import { registerHandbookThemes } from "./handbook";
 import { BUILTIN_ASSETS, BUILTIN_THEME_STATS } from "./manifest.generated";
 import { getExtraThemes, removeExtraTheme } from "./registry";
 import { installedCatalogThemes } from "../installedCatalog";
+import { listCatalogThemes } from "./handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./store";
 import type { DownloadPackSeed, EmojiAsset, EmojiAssetSeed, EmojiTheme } from "./types";
 
@@ -308,6 +309,12 @@ export function assetOfId(id: string | null): EmojiAsset | null {
     const hit = theme.assets.find((asset) => asset.id === id);
     if (hit) return hit;
   }
+  // 画布上的元素可能来自已经移除的目录包。原图是静态文件，只要目录里还有
+  // 这个素材就应该能恢复，不能因为「未添加到内置」而让画布留下永久破图。
+  for (const theme of listCatalogThemes()) {
+    const hit = theme.assets.find((asset) => asset.id === id);
+    if (hit) return hit;
+  }
   return null;
 }
 
@@ -334,6 +341,11 @@ export function assetOfFileId(fileId: string | null | undefined): EmojiAsset | n
   if (fileId.startsWith("emoji:")) return assetOfId(fileId.slice("emoji:".length));
   if (!fileId.startsWith("emoji_")) return null;
   for (const theme of listThemes()) {
+    const hit = theme.assets.find((asset) => emojiFileIdOf(asset.id) === fileId);
+    if (hit) return hit;
+  }
+  // 同上：历史元素可能引用了已移除目录包的素材，回退到完整目录反查。
+  for (const theme of listCatalogThemes()) {
     const hit = theme.assets.find((asset) => emojiFileIdOf(asset.id) === fileId);
     if (hit) return hit;
   }

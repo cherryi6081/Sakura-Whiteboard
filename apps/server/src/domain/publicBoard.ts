@@ -19,7 +19,7 @@ import { takeSnapshot } from './boardSnapshots.js';
  *   `delete` op，在线客户端通过 `op:apply` 自然收敛，离线客户端下次 join 补拉也会删掉。
  */
 
-export type PublicBoardInfo = { id: string; title: string };
+export type PublicBoardInfo = { id: string; title: string; lastEditedAt: string };
 
 /** 取（必要时创建）公共临时板；重复调用幂等。 */
 export async function ensurePublicBoard(): Promise<PublicBoardInfo> {
@@ -29,13 +29,13 @@ export async function ensurePublicBoard(): Promise<PublicBoardInfo> {
      on conflict (id) do nothing`,
     [PUBLIC_BOARD_ID, PUBLIC_BOARD_TITLE],
   );
-  const { rows } = await pool.query<{ id: string; title: string }>(
-    'select id, title from boards where id = $1',
+  const { rows } = await pool.query<{ id: string; title: string; last_edited_at: Date }>(
+    'select id, title, last_edited_at from boards where id = $1',
     [PUBLIC_BOARD_ID],
   );
   const row = rows[0];
   if (!row) throw new Error('public board missing after insert');
-  return row;
+  return { id: row.id, title: row.title, lastEditedAt: row.last_edited_at.toISOString() };
 }
 
 type LiveElementRow = {
@@ -96,6 +96,7 @@ export async function resetPublicBoard(): Promise<{ cleared: number }> {
           // board_ops 要求写入者至少有一个身份；用一个保留的系统游客 id 留审计，
           // 不代表任何真实浏览器，也不会因此让某台设备获得归属
           guestId: 'system:public-reset',
+          actorName: '系统',
           seq: firstSeq + index,
           op,
         })),

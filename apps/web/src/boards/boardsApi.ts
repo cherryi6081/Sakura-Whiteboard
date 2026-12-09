@@ -56,6 +56,18 @@ export function fetchBoards(
 /** 登录账号不限量：按页循环直到 `nextOffset` 为空，保证「我的白板」能看到全部。 */
 export const BOARDS_PAGE_SIZE = 50;
 
+export type GuestBoardList = {
+  /** 当前游客自己的草稿板（最多一块） */
+  boards: { id: string; title: string; lastEditedAt: string; role?: string; public?: boolean }[];
+  /** 公共演示沙盒（不归任何游客，单独展示） */
+  publicBoard: { id: string; title: string; lastEditedAt?: string };
+};
+
+/** 游客自己的白板列表；登录用户走 `fetchBoards`。 */
+export function fetchGuestBoards(): Promise<ApiResult<GuestBoardList>> {
+  return request<GuestBoardList>("/api/guest/boards");
+}
+
 export async function fetchAllBoards(
   spaceId?: string,
   q?: string,

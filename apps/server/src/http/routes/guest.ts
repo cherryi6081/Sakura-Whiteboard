@@ -7,12 +7,15 @@ import { issueGuestCookie } from '../../auth/guestCookie.js';
 import { ensurePersonalSpace } from '../../domain/spaceAccess.js';
 import { BOARD_CAPACITY } from '../../domain/boardCapacity.js';
 import { ensurePublicBoard } from '../../domain/publicBoard.js';
+import { ensureGuestDraftBoard } from '../../domain/guestDraft.js';
 
 /**
  * 游客接口（开发文档 §7.1.7）。
  *
  * - `GET /api/guest/me`：前端启动时调用一次，确保签名 `wb_gid` 已下发（HttpOnly，JS 读不到），
- *   并返回游客徽标与**公共临时板**信息。已登录时仍返回 guestId —— 它是"历史游客板"的认领凭据。
+ *   并返回游客徽标、**游客独立草稿板**（首次访问惰性创建）与公共演示沙盒信息。
+ *   已登录时仍返回 guestId —— 它是"历史游客板"的认领凭据；此时不创建草稿板。
+ * - `GET /api/guest/boards`：当前游客自己的草稿板列表（最多一块）。
  * - `GET /api/guest/claim-preview` / `POST /api/guest/claim`：需会话；认领的凭据是
  *   **会话里的 userId + 当前请求 cookie 里的 guestId**，不接受任何跨用户传递。
  * - 转入口径：**全部转入**，不接收前端 id 列表、不做部分转入、不淘汰已有板；
@@ -58,6 +61,8 @@ guestRouter.get(
     }
 
     const publicBoard = await ensurePublicBoard();
+    // 未登录才创建草稿板；已登录用户继续走认领流程，不在服务端偷偷多建一块
+    const draftBoard = identity.userId ? null : await ensureGuestDraftBoard(guestId);
 
     res.json({
       guestId,
@@ -67,10 +72,41 @@ guestRouter.get(
       authenticated: Boolean(identity.userId),
       user,
       /**
-       * 临时板已收敛为一块公共板：不再有「N / 12」「24h 3 块」这类配额，
-       * 前端游客视图只渲染这一块（`publicBoard`）。
+       * 游客不再有「N / 12」「24h 3 块」这类配额：每人最多一块独立草稿板。
+       * 公共板 `pub_temp_001` 仍作为所有人的演示沙盒单独返回。
        */
       quota: null,
+      publicBoard,
+      draftBoard,
+    });
+  }),
+);
+
+/**
+ * `GET /api/guest/boards` —— 当前游客自己的白板列表（最多一块草稿板）。
+ *
+ * 游客没有空间概念，列表就是「我的草稿板」；公共演示沙盒单独放在 `publicBoard`。
+ * 登录用户请使用 `GET /api/boards`。
+ */
+guestRouter.get(
+  '/guest/boards',
+  handle(async (req, res) => {
+    const identity = identityOf(req);
+    if (identity.userId) throw new AppError(401, 'UNAUTHENTICATED', '登录用户请使用 /api/boards');
+    const guestId = identity.guestId ?? issueGuestCookie(res);
+    const draft = await ensureGuestDraftBoard(guestId);
+    const publicBoard = await ensurePublicBoard();
+
+    res.json({
+      boards: [
+        {
+          id: draft.id,
+          title: draft.title,
+          lastEditedAt: draft.lastEditedAt,
+          role: 'owner',
+          public: false,
+        },
+      ],
       publicBoard,
     });
   }),
@@ -165,7 +201,7 @@ guestRouter.post(
       // owner_id / owner_guest_id 互斥约束：同一条 UPDATE 内先清后设；同时落到个人空间
       const { rows: moved } = await client.query<{ id: string; title: string }>(
         `update boards
-            set owner_guest_id = null, owner_id = $1, space_id = $2
+            set owner_guest_id = null, owner_id = $1, space_id = $2, is_guest_draft = false
           where id = any($3::text[]) and owner_guest_id = $4
           returning id, title`,
         [userId, space.id, ids, guestId],

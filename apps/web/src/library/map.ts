@@ -12,6 +12,17 @@
  */
 import { COMPONENTS } from "./components";
 import { TEMPLATES } from "./templates";
+import { ANNO_MAP } from "./templates/anno";
+import { NET_MAP } from "./templates/network";
+import { CLOUD_MAP } from "./templates/cloudnative";
+import { INTERIOR_MAP } from "./templates/interior";
+import { MEP_MAP } from "./templates/mep";
+import { ELEC_MAP } from "./templates/electrical";
+import { PID_MAP } from "./templates/pid";
+import { UI_MAP } from "./templates/ui";
+import { AI_MAP } from "./templates/ai";
+import { SEC_MAP } from "./templates/security";
+import { P2_MAP } from "./templates/p2";
 
 /** 模板 slug → 该模板用到的元件 slug（数组顺序 = 二级视图的展示顺序） */
 export const TEMPLATE_COMPONENTS: Record<string, readonly string[]> = {
@@ -142,7 +153,22 @@ export const TEMPLATE_COMPONENTS: Record<string, readonly string[]> = {
   cropcycle: ["el-ops-stage", "el-agri-cycle", "el-agri-phenology"],
   livestock: ["el-agri-zone", "el-agri-pen", "el-agri-epidemic"],
   trace: ["el-agri-batch", "el-data-pipe", "el-agri-scan", "el-cylinder"],
+  ...ANNO_MAP,
+  ...NET_MAP,
+  ...CLOUD_MAP,
+  ...INTERIOR_MAP,
+  ...MEP_MAP,
+  ...ELEC_MAP,
+  ...PID_MAP,
+  ...UI_MAP,
+  ...AI_MAP,
+  ...SEC_MAP,
 };
+
+/* P2 补件与现有行业模板合并，不覆盖原有归属 */
+for (const [key, value] of Object.entries(P2_MAP)) {
+  TEMPLATE_COMPONENTS[key] = [...(TEMPLATE_COMPONENTS[key] ?? []), ...value];
+}
 
 export function componentSlugsOfTemplate(templateSlug: string): readonly string[] {
   return TEMPLATE_COMPONENTS[templateSlug] ?? [];

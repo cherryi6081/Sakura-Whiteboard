@@ -2,7 +2,7 @@ import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
-import { can, LIMITS } from '@whiteboard/shared';
+import { can, LIMITS, sceneFontManifest } from '@whiteboard/shared';
 import { pool } from '../../infra/db.js';
 import { AppError } from '../middlewares/error.js';
 import { boardIdSchema, needsResync, opsQuerySchema, paginatePage } from '../../domain/opPage.js';
@@ -13,16 +13,17 @@ import { resolveBoardAccess } from '../../domain/access.js';
 import { TRASH_RETENTION_DAYS } from '../../domain/retention.js';
 import { ORDER_STEP, materializeRanks, rankBetween } from '../../domain/boardOrder.js';
 import { ensurePersonalSpace, resolveSpaceRole } from '../../domain/spaceAccess.js';
-import { ensurePublicBoard } from '../../domain/publicBoard.js';
+import { ensureGuestDraftBoard } from '../../domain/guestDraft.js';
 import { latestSnapshot } from '../../domain/boardSnapshots.js';
 import { boardTitleKey, normalizeBoardTitle, uniqueBoardTitle } from '../../domain/boardTitle.js';
 
 /**
  * 白板 REST（M5-1）。
  *
- * - `POST /api/boards`：登录用户 `owner_id = userId`，**不限数量**；无会话时**不再建新板**，
- *   统一返回公共临时板（所有匿名访客共用同一块，见 `domain/publicBoard.ts`）。
- * - `GET /api/boards`：**仅登录用户**，游客 401（游客列表只在本机）。
+ * - `POST /api/boards`：登录用户 `owner_id = userId`，**不限数量**；无会话时返回该游客
+ *   唯一的一块草稿板（首次惰性创建，重复调用返回同一块，见 `domain/guestDraft.ts`；
+ *   公共演示沙盒 `pub_temp_001` 仍可通过固定地址访问）。
+ * - `GET /api/boards`：**仅登录用户**，游客 401（游客列表走 `GET /api/guest/boards`）。
  * - `GET /api/boards/:id/ops|snapshot`：身份与权限统一由 `resolveBoardAccess` 推导，
  *   不再按"share_mode != private"放行；陌生人访问 private 板一律 404。
  */
@@ -88,7 +89,7 @@ const renameSchema = z.object({
   title: z.string().max(1000),
 });
 
-/** `POST /api/boards` —— 登录用户建板；无会话返回公共临时板（不再按游客建新板）。 */
+/** `POST /api/boards` —— 登录用户建板；无会话返回该游客唯一的草稿板（幂等）。 */
 boardsRouter.post(
   '/boards',
   handle(async (req, res) => {
@@ -116,17 +117,17 @@ boardsRouter.post(
         targetSpaceId = (await ensurePersonalSpace(identity.userId)).id;
       }
     } else {
-      // 匿名建板统一落到公共临时板：同一个 id、同一个协作房间，不新建行。
-      // 仍签发/刷新签名 guest cookie，历史游客板的认领与匿名身份展示继续可用。
-      if (!identity.guestId) issueGuestCookie(res);
-      const publicBoard = await ensurePublicBoard();
+      // 游客：每人最多一块独立草稿板。首次进入惰性创建，重复调用返回同一块，
+      // 不会产生第二块；不再把所有人引导到公共演示沙盒 `pub_temp_001`。
+      const guestId = identity.guestId ?? issueGuestCookie(res);
+      const draft = await ensureGuestDraftBoard(guestId);
       res.status(201).json({
-        id: publicBoard.id,
-        title: publicBoard.title,
+        id: draft.id,
+        title: draft.title,
         ownerType: 'guest',
         quota: null,
-        public: true,
-        createdAt: new Date().toISOString(),
+        public: false,
+        createdAt: draft.createdAt,
       });
       return;
     }
@@ -799,7 +800,7 @@ boardsRouter.get(
     // 因此快照落后时直接按元素表现算（与无快照时的回退路径同源，返回 seq = last_seq）。
     const snapshot = await latestSnapshot(boardId);
     if (snapshot && snapshot.seq >= board.last_seq) {
-      res.json({ boardId, seq: snapshot.seq, elements: snapshot.elements });
+      res.json({ boardId, seq: snapshot.seq, elements: snapshot.elements, fonts: snapshot.fonts });
       return;
     }
 
@@ -810,17 +811,20 @@ boardsRouter.get(
         order by zindex_key asc, element_id asc`,
       [boardId],
     );
+    const elements = rows.map((row) => ({
+      ...row.data,
+      id: row.element_id,
+      version: Number(row.version),
+      versionNonce: Number(row.version_nonce),
+      isDeleted: false,
+    }));
 
     res.json({
       boardId,
       seq: board.last_seq,
-      elements: rows.map((row) => ({
-        ...row.data,
-        id: row.element_id,
-        version: Number(row.version),
-        versionNonce: Number(row.version_nonce),
-        isDeleted: false,
-      })),
+      elements,
+      // 与快照路径返回同一份「场景实际用到的字体」映射
+      fonts: sceneFontManifest(elements),
     });
   }),
 );

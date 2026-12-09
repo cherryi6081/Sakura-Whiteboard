@@ -33,6 +33,19 @@ export const STATE_TTL_SECONDS = 1200;
 const STATE_KEY = (provider: OAuthProvider, state: string) => `oauth:${provider}:state:${state}`;
 
 /**
+ * 原子「读后即删」。不用 `GETDEL`：它要求 Redis ≥ 6.2，而本地/部分托管实例仍是 3.x，
+ * 会直接报 unknown command，导致每次回调都被判成 state 存储不可用（temporarily_unavailable）。
+ * Lua 脚本在 2.6+ 都可用，语义与 GETDEL 一致。
+ */
+const TAKE_KEY_LUA = `
+local value = redis.call('GET', KEYS[1])
+if value then
+  redis.call('DEL', KEYS[1])
+end
+return value
+`;
+
+/**
  * state 值本身带模式前缀：`b~` 为绑定流程。
  * `~` 不在 base64url 字符集里，不会与普通登录 state 混淆；
  * 这样即使 Redis 里的 state 已过期，回调也能把用户送回账号设置而不是登录页。
@@ -63,7 +76,7 @@ export async function consumeState(
   state: string,
 ): Promise<OAuthStateRecord | null> {
   await ensureRedisConnected();
-  const raw = await redis.getdel(STATE_KEY(provider, state));
+  const raw = (await redis.eval(TAKE_KEY_LUA, 1, STATE_KEY(provider, state))) as string | null;
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<OAuthStateRecord>;

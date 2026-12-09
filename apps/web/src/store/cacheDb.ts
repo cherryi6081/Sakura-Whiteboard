@@ -1,4 +1,4 @@
-import type { ElementOp } from '@whiteboard/shared';
+import type { ElementOp, SceneFontRef } from '@whiteboard/shared';
 import {
   CACHE_DB_NAME,
   CACHE_DB_VERSION,
@@ -41,12 +41,16 @@ export type StoredMeta = {
   seq: number;
   updatedAt: number;
   lastAccessAt: number;
+  /** 与元素同批落盘的字体 id→slug；老缓存没有该字段时由读取方按元素现算 */
+  fonts?: SceneFontRef[];
 };
 
 export type CachedScene = {
   elements: Record<string, unknown>[];
   seq: number;
   lastAccessAt: number;
+  /** 场景实际用到的字体映射；缺失时调用方现算 */
+  fonts: SceneFontRef[];
 };
 
 export type QueuedOp = {
@@ -144,6 +148,7 @@ export async function readCachedScene(boardId: string): Promise<CachedScene | nu
     elements: records.filter((r) => !(r.element as { isDeleted?: boolean }).isDeleted).map((r) => r.element),
     seq: meta?.seq ?? 0,
     lastAccessAt: meta?.lastAccessAt ?? 0,
+    fonts: Array.isArray(meta?.fonts) ? meta.fonts : [],
   };
 }
 
@@ -152,6 +157,8 @@ export async function writeCachedScene(
   boardId: string,
   elements: readonly Record<string, unknown>[],
   seq: number,
+  /** 缺省时保留上一次写入的字体映射（op 增量落盘不带清单，不能把它冲掉） */
+  fonts?: readonly SceneFontRef[],
 ): Promise<void> {
   const db = await openCacheDb();
   const stamp = now();
@@ -176,6 +183,7 @@ export async function writeCachedScene(
           seq: Math.max(seq, previous?.seq ?? 0),
           updatedAt: stamp,
           lastAccessAt: stamp,
+          fonts: fonts ? [...fonts] : previous?.fonts,
         } satisfies StoredMeta);
       };
     };

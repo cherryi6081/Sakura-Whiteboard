@@ -8,7 +8,7 @@ import { request, type ApiResult } from "../auth/authApi";
  * 刷新页面后用 `GET /current` 恢复能力位。
  */
 
-export type ShareCapability = "view" | "edit" | "copy" | "export" | "download";
+export type ShareCapability = "view" | "edit" | "copy" | "export" | "download" | "comment";
 
 export type ShareSessionInfo = {
   boardId: string;

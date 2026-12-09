@@ -3,6 +3,7 @@ import { fetchMe, logout, type AuthUser } from "../auth/authApi";
 import { AccountSettingsDialog } from "../auth/AccountSettingsDialog";
 import { publishLogout } from "../auth/authEvents";
 import { useCreateBoard } from "../boards/useCreateBoard";
+import { NewBoardDialog } from "../boards/NewBoardDialog";
 import { GUEST_OWNER, setActiveOwner, userOwner } from "../boards/recentBoards";
 import { FujiScene } from "./FujiScene";
 import { useAutoPeriod } from "../theme/ThemeClock";
@@ -23,6 +24,7 @@ export function HomePage() {
   const [account, setAccount] = useState<AccountState>({ status: "pending" });
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
+  const [newBoardOpen, setNewBoardOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const accountRef = useRef<HTMLDivElement | null>(null);
   const userButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -30,6 +32,15 @@ export function HomePage() {
   // 首页建板也要按身份记本机最近列表：登录时记进账号那份，未登录记游客那份
   const owner = account.status === "authed" ? userOwner(account.user.id) : GUEST_OWNER;
   const { busy, slow, error, start } = useCreateBoard({ owner });
+
+  /** 登录用户先选模板；未登录时「新建」仍是打开那块固定草稿板 */
+  const openNewBoard = () => {
+    if (account.status === "authed") {
+      setNewBoardOpen(true);
+      return;
+    }
+    void start();
+  };
 
   // 会话是 HttpOnly cookie，只能问服务端；判定就是 GET /api/auth/me
   useEffect(() => {
@@ -188,7 +199,7 @@ export function HomePage() {
             <p className="wb-home__intro">一张为团队而生的白板。随手记录、自由发散，<br />让每一次灵感都能被看见、被接住。</p>
             <div className="wb-home__actions">
               <div className="wb-home__action-row">
-                <button className="wb-home__cta" type="button" onClick={() => void start()} disabled={busy}>
+                <button className="wb-home__cta" type="button" onClick={openNewBoard} disabled={busy}>
                   {busy ? (slow ? "还在连接…" : "正在准备…") : "开始一块新白板"}<span aria-hidden>↗</span>
                 </button>
                 <a className="wb-home__secondary" href="/boards">浏览我的白板 <span aria-hidden>→</span></a>
@@ -223,6 +234,18 @@ export function HomePage() {
             setAccount((current) => (current.status === "authed" ? { ...current, user } : current))
           }
           onDeleted={handleAccountDeleted}
+        />
+      ) : null}
+
+      {newBoardOpen && account.status === "authed" ? (
+        <NewBoardDialog
+          open
+          owner={userOwner(account.user.id)}
+          onClose={() => setNewBoardOpen(false)}
+          onPick={(choice) => {
+            setNewBoardOpen(false);
+            void start(choice);
+          }}
         />
       ) : null}
     </div>

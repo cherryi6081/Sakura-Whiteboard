@@ -1,10 +1,11 @@
 /**
  * 白板 → 素材册（/library）→ 白板的界面状态快照。
  *
- * 两个页面之间是整页跳转（`window.location.assign`），Excalidraw 会重新挂载，
- * 侧栏回到默认收起。离开前按 boardId 把「素材库侧栏是否打开 / 属性面板是否收起」
- * 记进 sessionStorage（同一标签页有效），返回同一块板时消费一次还原；
- * 没有快照（直接打开、换板、新标签页）就走原有默认。
+ * 素材册默认开在独立窗口，原画板不卸载，无需快照；只有弹窗被拦截、回退到
+ * 同页跳转时 Excalidraw 才会重新挂载、侧栏回到默认收起。离开前按 boardId
+ * 把「素材库侧栏是否打开 / 属性面板是否收起」记进 sessionStorage（同一标签页
+ * 有效），返回同一块板时消费一次还原；没有快照（直接打开、换板、新标签页）
+ * 就走原有默认。
  */
 export type BoardUiSnapshot = {
   libraryOpen: boolean;

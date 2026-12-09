@@ -95,6 +95,19 @@ const EnvSchema = z.object({
   /** 仅测试用：把 OAuth 站点与 API 指到本地假 provider。 */
   GITHUB_OAUTH_BASE_URL: z.string().url().default('https://github.com'),
   GITHUB_API_BASE_URL: z.string().url().default('https://api.github.com'),
+  /**
+   * AI 绘图（智谱 CogView）。`ZHIPU_API_KEY` 缺省时接口返回 `AI_NOT_CONFIGURED`，
+   * 前端面板给出「服务端未配置」提示，不影响其它功能。
+   */
+  ZHIPU_API_KEY: optionalString(),
+  /** 免费图像模型；默认 CogView-3-Flash。 */
+  ZHIPU_IMAGE_MODEL: z.string().min(1).default('cogview-3-flash'),
+  /** AI 可编辑图表（文本模型，复用 ZHIPU_API_KEY）；默认免费的 GLM-4-Flash。 */
+  ZHIPU_CHART_MODEL: z.string().min(1).default('glm-4-flash'),
+  /** API 根地址；仅测试时指向本地假 provider。 */
+  ZHIPU_BASE_URL: z.string().url().default('https://open.bigmodel.cn'),
+  /** 服务端访问智谱的出站代理；缺省回落到 HTTPS_PROXY / HTTP_PROXY。 */
+  ZHIPU_PROXY: optionalString(),
   /** Google OAuth（OIDC 授权码 + PKCE）：CLIENT_ID / SECRET 齐备才启用。 */
   GOOGLE_CLIENT_ID: optionalString(),
   GOOGLE_CLIENT_SECRET: optionalString(),

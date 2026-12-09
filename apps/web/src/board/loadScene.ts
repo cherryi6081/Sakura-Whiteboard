@@ -1,9 +1,15 @@
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
+import { sceneFontManifest, type SceneFontRef } from "@whiteboard/shared";
 import { fetchSnapshot, fetchWatermark } from "../collab/boardApi";
 import { clearBoardCache, readCachedScene, touchCache, writeCachedScene } from "../store/cacheDb";
 
 export type BoardScene = {
   elements: readonly ExcalidrawElement[];
+  /**
+   * 场景实际用到的自定义字体（数字 id → slug）。
+   * 缓存与快照都随元素一起携带；老数据没有时按元素现算。
+   */
+  fonts: SceneFontRef[];
   /** 首帧来源：本地缓存（最快）/ 服务端快照 / 空场景 */
   source: "cache" | "snapshot" | "placeholder";
   seq: number;
@@ -55,18 +61,20 @@ export async function loadBoardScene(
 
   if (cached && cached.lastAccessAt > 0) {
     const cachedElements = cached.elements as unknown as ExcalidrawElement[];
+    // 老缓存没有字体清单：按元素现算一次，后续写入时补进 meta
+    const cachedFonts = cached.fonts.length > 0 ? cached.fonts : sceneFontManifest(cachedElements);
 
     if (!watermarkPending) {
       // 浏览器明确离线：不等网络，缓存直开并提示未同步
       void touchCache(boardId);
-      return { elements: cachedElements, source: "cache", seq: cached.seq, sync: "offline", loadMs: performance.now() - started };
+      return { elements: cachedElements, fonts: cachedFonts, source: "cache", seq: cached.seq, sync: "offline", loadMs: performance.now() - started };
     }
 
     const watermark = await watermarkPending;
     if (!watermark.ok) {
       if (watermark.status === 404) {
         await clearBoardCache(boardId).catch(() => undefined);
-        return { elements: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+        return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
       }
       console.warn(`[board] 水位校验失败 status=${watermark.status} code=${watermark.code}`);
       // 服务端有响应（5xx/解析失败）说明网络还在：再要一次权威整板，避免用可能的旧缓存开板；
@@ -75,23 +83,25 @@ export async function loadBoardScene(
         const retry = await fetchSnapshot(boardId, options.shareToken);
         if (retry.ok) {
           const elements = retry.data.elements as unknown as ExcalidrawElement[];
+          const fonts = retry.data.fonts ?? sceneFontManifest(retry.data.elements);
           if (options.canWriteCache?.() ?? true) {
             try {
-              await writeCachedScene(boardId, retry.data.elements, retry.data.seq);
+              await writeCachedScene(boardId, retry.data.elements, retry.data.seq, fonts);
             } catch (err) {
               console.warn("[board] 写入本地缓存失败", err);
             }
           }
-          return { elements, source: "snapshot", seq: retry.data.seq, sync: "fresh", loadMs: performance.now() - started };
+          return { elements, fonts, source: "snapshot", seq: retry.data.seq, sync: "fresh", loadMs: performance.now() - started };
         }
         if (retry.status === 404) {
           await clearBoardCache(boardId).catch(() => undefined);
-          return { elements: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+          return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
         }
       }
       void touchCache(boardId);
       return {
         elements: cachedElements,
+        fonts: cachedFonts,
         source: "cache",
         seq: cached.seq,
         sync: watermark.status === 0 ? "offline" : "stale",
@@ -102,52 +112,55 @@ export async function loadBoardScene(
     if (watermark.data.lastSeq <= cached.seq) {
       // 缓存已覆盖服务端全部 op，可以安全地当首帧
       void touchCache(boardId);
-      return { elements: cachedElements, source: "cache", seq: cached.seq, sync: "fresh", loadMs: performance.now() - started };
+      return { elements: cachedElements, fonts: cachedFonts, source: "cache", seq: cached.seq, sync: "fresh", loadMs: performance.now() - started };
     }
 
     // 本地落后（例如清空发生在其它浏览器）：等权威整板，先不画旧缓存
     const snapshot = await fetchSnapshot(boardId, options.shareToken);
     if (snapshot.ok) {
       const elements = snapshot.data.elements as unknown as ExcalidrawElement[];
+      const fonts = snapshot.data.fonts ?? sceneFontManifest(snapshot.data.elements);
       if (options.canWriteCache?.() ?? true) {
         try {
-          await writeCachedScene(boardId, snapshot.data.elements, snapshot.data.seq);
+          await writeCachedScene(boardId, snapshot.data.elements, snapshot.data.seq, fonts);
         } catch (err) {
           console.warn("[board] 写入本地缓存失败", err);
         }
       }
-      return { elements, source: "snapshot", seq: snapshot.data.seq, sync: "fresh", loadMs: performance.now() - started };
+      return { elements, fonts, source: "snapshot", seq: snapshot.data.seq, sync: "fresh", loadMs: performance.now() - started };
     }
     if (snapshot.status === 404) {
       await clearBoardCache(boardId).catch(() => undefined);
-      return { elements: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+      return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
     }
     console.warn(`[board] 落后但权威快照失败 status=${snapshot.status} code=${snapshot.code}`);
     void touchCache(boardId);
-    return { elements: cachedElements, source: "cache", seq: cached.seq, sync: "stale", loadMs: performance.now() - started };
+    return { elements: cachedElements, fonts: cachedFonts, source: "cache", seq: cached.seq, sync: "stale", loadMs: performance.now() - started };
   }
 
   const snapshot = await fetchSnapshot(boardId, options.shareToken);
   if (snapshot.ok) {
     const elements = snapshot.data.elements as unknown as ExcalidrawElement[];
+    const fonts = snapshot.data.fonts ?? sceneFontManifest(snapshot.data.elements);
     // M3：非 Web Locks 写者只读缓存，不落这份冷启动快照
     if (options.canWriteCache?.() ?? true) {
       try {
-        await writeCachedScene(boardId, snapshot.data.elements, snapshot.data.seq);
+        await writeCachedScene(boardId, snapshot.data.elements, snapshot.data.seq, fonts);
       } catch (err) {
         console.warn("[board] 写入本地缓存失败", err);
       }
     }
-    return { elements, source: "snapshot", seq: snapshot.data.seq, sync: "fresh", loadMs: performance.now() - started };
+    return { elements, fonts, source: "snapshot", seq: snapshot.data.seq, sync: "fresh", loadMs: performance.now() - started };
   }
 
   if (snapshot.status === 404) {
     await clearBoardCache(boardId).catch(() => undefined);
-    return { elements: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+    return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
   }
   console.warn(`[board] 快照接口失败 status=${snapshot.status} code=${snapshot.code}`);
   return {
     elements: [],
+    fonts: [],
     source: "placeholder",
     seq: 0,
     sync: online && snapshot.status !== 0 ? "fresh" : "offline",

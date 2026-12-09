@@ -6,10 +6,20 @@
  * - 默认不成组，只有「多个图元拼成一个物件」的（人形、圆柱、双圈、网关、里程碑、阶段块、三段类框、实体表、ER 关系线、分支线）才用 `Pen.unit()`；
  * - 坐标以 (0,0) 为左上角，尺寸与所属模板保持一致，插入后视觉可直接拼回整图。
  */
-import { Pen, type Pt, type Skeleton } from "./draw";
-import type { Palette } from "./spec";
-import type { TemplateCat } from "./templates";
+import { Pen, type Pt } from "./draw";
+import type { Graphic } from "./templates";
 import { INDUSTRY_COMPONENTS } from "./industryComponents";
+import { ANNO_COMPONENTS } from "./templates/anno";
+import { NET_COMPONENTS } from "./templates/network";
+import { CLOUD_COMPONENTS } from "./templates/cloudnative";
+import { INTERIOR_COMPONENTS } from "./templates/interior";
+import { MEP_COMPONENTS } from "./templates/mep";
+import { ELEC_COMPONENTS } from "./templates/electrical";
+import { PID_COMPONENTS } from "./templates/pid";
+import { UI_COMPONENTS } from "./templates/ui";
+import { AI_COMPONENTS } from "./templates/ai";
+import { SEC_COMPONENTS } from "./templates/security";
+import { P2_COMPONENTS } from "./templates/p2";
 
 /** 四分之一圆弧（门扇轨迹）；角度用度，y 轴向下 */
 function quarterArc(cx: number, cy: number, r: number, from: number, to: number): Pt[] {
@@ -22,12 +32,7 @@ function quarterArc(cx: number, cy: number, r: number, from: number, to: number)
   return points;
 }
 
-export type Component = {
-  slug: string;
-  cat: TemplateCat;
-  name: string;
-  build: (p: Palette) => Skeleton[];
-};
+export type Component = Graphic;
 
 export const COMPONENTS: Component[] = [
   /* ---------------- 软件工程 ---------------- */
@@ -1262,4 +1267,18 @@ export const COMPONENTS: Component[] = [
 
   /* 行业扩充元件：见 industryComponents.ts（设计稿剩余 40 条模板的配套零件） */
   ...INDUSTRY_COMPONENTS,
+  /* 工程素材扩充 P0 */
+  ...ANNO_COMPONENTS,
+  ...NET_COMPONENTS,
+  ...CLOUD_COMPONENTS,
+  ...INTERIOR_COMPONENTS,
+  /* 工程素材扩充 P1 */
+  ...MEP_COMPONENTS,
+  ...ELEC_COMPONENTS,
+  ...PID_COMPONENTS,
+  ...UI_COMPONENTS,
+  ...AI_COMPONENTS,
+  ...SEC_COMPONENTS,
+  /* P2 行业补件 */
+  ...P2_COMPONENTS,
 ];

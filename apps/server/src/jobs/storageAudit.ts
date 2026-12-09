@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pool } from '../infra/db.js';
 import { config } from '../config.js';
+import { LIBRARY_FONTS } from '@whiteboard/shared';
 import { storageDrivers, type StorageDriverName } from '../infra/storage.js';
 import {
   avatarKeyOfUrl,
@@ -103,6 +104,14 @@ async function collectReferencedObjects(): Promise<CollectedReferences> {
     });
   }
 
+  // 素材册字体分块：目录是唯一引用来源，文件不在数据库里
+  for (const font of LIBRARY_FONTS) {
+    for (const file of font.files) {
+      const name = file.uri.split('/').pop();
+      if (name) referenced.push({ key: `fonts/${font.slug}/${name}`, kind: 'font' });
+    }
+  }
+
   return { referenced, warnings };
 }
 
@@ -181,7 +190,8 @@ if (isDirectRun) {
           .join(' / ');
         console.log(
           `[storage:audit] ${driver}：库内引用 ${report.referenced.total}（asset ${report.referenced.byKind.asset} / ` +
-            `thumbnail ${report.referenced.byKind.thumbnail} / avatar ${report.referenced.byKind.avatar}），` +
+            `thumbnail ${report.referenced.byKind.thumbnail} / avatar ${report.referenced.byKind.avatar} / ` +
+            `library ${report.referenced.byKind.library} / font ${report.referenced.byKind.font}），` +
             `存储对象 ${report.stored.total}；缺失 ${report.missingObjects.total}，` +
             `无主 ${report.orphanObjects.total}${orphanKinds ? `（${orphanKinds}）` : ''}，` +
             `大小不一致 ${report.sizeMismatch.total}。`,

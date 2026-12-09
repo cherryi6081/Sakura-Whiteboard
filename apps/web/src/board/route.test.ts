@@ -95,6 +95,16 @@ describe("parseBoardRoute", () => {
     });
     // 主题总览仍然走原路由，不被 /library 抢走
     expect(parseBoardRoute("/library/downloads")).toEqual({ kind: "library-downloads", from: null });
+    // 字体素材页与素材册同级，from 同样只接受站内路径
+    expect(parseBoardRoute("/library/fonts")).toEqual({ kind: "library-fonts", from: null });
+    expect(parseBoardRoute("/library/fonts/", "?from=%2Fboard%2Fabc123456789")).toEqual({
+      kind: "library-fonts",
+      from: "/board/abc123456789",
+    });
+    expect(parseBoardRoute("/library/fonts", "?from=https%3A%2F%2Fevil.example")).toEqual({
+      kind: "library-fonts",
+      from: null,
+    });
   });
 
   it("受限页判定只认回收站（/boards 保持开放）", () => {

@@ -23,6 +23,10 @@ export type PersistOpInput = {
   guestId: string | null;
   seq: number;
   op: ElementOp;
+  /** 写入时冗余的作者展示名：账号改名 / 注销后历史仍可读（0024） */
+  actorName?: string | null;
+  /** 回滚批量产生的 op 统一挂到同一条 board_rollbacks 记录 */
+  rollbackId?: string | null;
 };
 
 export type PersistOpResult = {
@@ -41,8 +45,10 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
     await client.query('select pg_advisory_xact_lock(hashtextextended($1, 0))', [boardId]);
 
     const results: PersistOpResult[] = [];
+    /** 本批真正生效的 delete：提交前把挂在元素上的评论标为失效（0025） */
+    const invalidatedElements: string[] = [];
 
-    for (const { clientId, userId, guestId, seq, op } of inputs) {
+    for (const { clientId, userId, guestId, seq, op, actorName = null, rollbackId = null } of inputs) {
       const found = await client.query<{ version: number; version_nonce: number; is_deleted: boolean }>(
         `select version, version_nonce, is_deleted
            from elements
@@ -84,14 +90,15 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
                    updated_at = now()`,
             [boardId, op.id, op.type, op.version, op.versionNonce],
           );
+          invalidatedElements.push(op.id);
         }
       }
 
       await client.query(
-        `insert into board_ops (board_id, seq, op_id, client_id, user_id, guest_id, kind, element_id, payload)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb)
+        `insert into board_ops (board_id, seq, op_id, client_id, user_id, guest_id, kind, element_id, payload, actor_name, rollback_id)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)
          on conflict (board_id, op_id) do nothing`,
-        [boardId, seq, op.opId, clientId, userId, guestId, op.kind, op.id, JSON.stringify(op)],
+        [boardId, seq, op.opId, clientId, userId, guestId, op.kind, op.id, JSON.stringify(op), actorName, rollbackId],
       );
 
       results.push({ applied: verdict.apply, stale: verdict.stale });
@@ -100,6 +107,17 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
     // 一批只写一次水位；seq 在批内递增，取最大值即可
     const maxSeq = inputs.reduce((max, input) => Math.max(max, input.seq), 0);
     await client.query('update boards set last_seq = greatest(last_seq, $2) where id = $1', [boardId, maxSeq]);
+
+    // 元素删除后评论不消失，只标记锚点失效；与 op 同一事务，避免读到「已删但评论仍有效」的中间态
+    if (invalidatedElements.length > 0) {
+      await client.query(
+        `update board_comments
+            set anchor_invalidated_at = coalesce(anchor_invalidated_at, now())
+          where board_id = $1 and element_id = any($2::text[])
+            and anchor_invalidated_at is null`,
+        [boardId, [...new Set(invalidatedElements)]],
+      );
+    }
 
     await client.query('commit');
     // 累计 op 数到阈值后异步落一份快照；放在 commit 之后，失败也不影响本批写入

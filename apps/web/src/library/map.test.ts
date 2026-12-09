@@ -9,7 +9,7 @@ describe("工程模板 → 元件 归属表", () => {
   });
 
   it("已落地模板都有二级元件，且至少含一个元件", () => {
-    expect(TEMPLATES).toHaveLength(78);
+    expect(TEMPLATES).toHaveLength(146);
     for (const template of TEMPLATES) {
       expect(componentSlugsOfTemplate(template.slug).length).toBeGreaterThan(0);
     }

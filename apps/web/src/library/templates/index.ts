@@ -45,6 +45,16 @@ import {
   usecase,
 } from "./software";
 import { circulation, floorplan, site, zones } from "./space";
+import { ANNO_TEMPLATES } from "./anno";
+import { NET_TEMPLATES } from "./network";
+import { CLOUD_TEMPLATES } from "./cloudnative";
+import { INTERIOR_TEMPLATES } from "./interior";
+import { MEP_TEMPLATES } from "./mep";
+import { ELEC_TEMPLATES } from "./electrical";
+import { PID_TEMPLATES } from "./pid";
+import { UI_TEMPLATES } from "./ui";
+import { AI_TEMPLATES } from "./ai";
+import { SEC_TEMPLATES } from "./security";
 
 /**
  * 行业类别（目录分组）。
@@ -70,17 +80,31 @@ export type TemplateCat =
   | "law"
   | "trans"
   | "hotel"
-  | "agri";
+  | "agri"
+  /* 工程素材扩充：每类独立成包 */
+  | "anno"
+  | "net"
+  | "cloud"
+  | "mep"
+  | "elec"
+  | "pid"
+  | "ui"
+  | "ai"
+  | "sec";
 
 export type TemplatePrio = "P0" | "P1" | "P2";
 
-export type Template = {
+/** 可绘制条目：整图模板与元件共用同一份绘制契约（组件可插入、可预览） */
+export type Graphic = {
   /** 条目 id 里的 slug：`sakura.<cat>.<slug>@<ver>-<theme>` */
   slug: string;
   cat: TemplateCat;
-  prio: TemplatePrio;
   name: string;
   build: (p: Palette) => Skeleton[];
+};
+
+export type Template = Graphic & {
+  prio: TemplatePrio;
 };
 
 /**
@@ -169,4 +193,16 @@ export const TEMPLATES: Template[] = [
   { slug: "cropcycle", cat: "agri", prio: "P1", name: "作物生长周期", build: cropcycle },
   { slug: "livestock", cat: "agri", prio: "P2", name: "养殖场分区", build: livestock },
   { slug: "trace", cat: "agri", prio: "P1", name: "农产品溯源链", build: trace },
+  /* 工程素材扩充 P0 */
+  ...ANNO_TEMPLATES,
+  ...NET_TEMPLATES,
+  ...CLOUD_TEMPLATES,
+  ...INTERIOR_TEMPLATES,
+  /* 工程素材扩充 P1 */
+  ...MEP_TEMPLATES,
+  ...ELEC_TEMPLATES,
+  ...PID_TEMPLATES,
+  ...UI_TEMPLATES,
+  ...AI_TEMPLATES,
+  ...SEC_TEMPLATES,
 ];

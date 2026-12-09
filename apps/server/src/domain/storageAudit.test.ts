@@ -27,14 +27,24 @@ describe('buildStorageAudit', () => {
       now: new Date('2026-11-18T00:00:00.000Z'),
     });
 
-    expect(report.referenced).toEqual({ total: 3, byKind: { asset: 1, thumbnail: 1, avatar: 1, library: 0 } });
+    expect(report.referenced).toEqual({
+      total: 3,
+      byKind: { asset: 1, thumbnail: 1, avatar: 1, library: 0, font: 0 },
+    });
     expect(report.missingObjects.total).toBe(2);
-    expect(report.missingObjects.byKind).toEqual({ asset: 0, thumbnail: 1, avatar: 1, library: 0 });
+    expect(report.missingObjects.byKind).toEqual({ asset: 0, thumbnail: 1, avatar: 1, library: 0, font: 0 });
     expect(report.missingObjects.sample.map((item) => item.key).sort()).toEqual([THUMB_KEY, AVATAR_KEY].sort());
 
     expect(report.orphanObjects.total).toBe(3);
     expect(report.orphanObjects.bytes).toBe(19);
-    expect(report.orphanObjects.byKind).toEqual({ asset: 0, thumbnail: 1, avatar: 1, library: 0, unknown: 1 });
+    expect(report.orphanObjects.byKind).toEqual({
+      asset: 0,
+      thumbnail: 1,
+      avatar: 1,
+      library: 0,
+      font: 0,
+      unknown: 1,
+    });
   });
 
   it('资产行大小与对象大小不一致只报告、不判为缺失', () => {

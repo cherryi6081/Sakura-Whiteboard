@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { CaptureUpdateAction, Excalidraw, MainMenu } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
-import type { ElementOp } from "@whiteboard/shared";
+import {
+  libraryFontOfExcalidrawId,
+  libraryFontOfSlug,
+  type AiDiagramPlan,
+  type ElementOp,
+  type LibraryFont,
+  type SceneFontRef,
+} from "@whiteboard/shared";
 import type { AssetInfo } from "./assetApi";
 import { AssetApiError, fetchAssetAsDataUrl } from "./assetApi";
 import { canvasFileEntry, demoteGifFilesOnCanvas, getGifSource } from "./animatedGif";
@@ -9,12 +16,27 @@ import { isAllowedEmbedUrl } from "./embedPolicy";
 import { installExcalidrawZhFallback } from "./excalidrawZhFallback";
 import { installExcalidrawExternalLinks, PROJECT_REPO_URL } from "./excalidrawExternalLinks";
 import { createOpBatcher, createOpDeriver } from "../collab/deriveOps";
+import { buildAiDiagramElements } from "../board/aiDiagramElements";
 import { restoreDefaultTemplates, useSeedLibrary } from "../library/useSeedLibrary";
 import { setKnownLibraryItems } from "../library/persist";
 import { NativeLibraryTools } from "../library/NativeLibraryTools";
+import { tryOpenLibraryWindow } from "../library/openLibraryWindow";
 import { emojiFileEntryFor } from "../library/emoji/assets";
 import { assetOfFileId, assetOfId } from "../library/emoji/themes";
+import {
+  prepareBoardFonts,
+  activateAccountFonts,
+  activateBoardFonts,
+  BASE_FONT_ID,
+  registeredFontIds,
+} from "../library/fonts/excalidrawFonts";
+import {
+  addInstalledFontsBatch,
+  isFontInstalled,
+  MAX_INSTALLED_FONTS,
+} from "../library/fonts/installedFonts";
 import { CanvasSearchIndex } from "./CanvasSearchIndex";
+import { MissingFontsBanner, type FontFillNotice, type MissingFont } from "./MissingFontsBanner";
 import { IconBoard } from "../ui/icons";
 import type { Period } from "../home/usePeriod";
 
@@ -67,10 +89,22 @@ export type BoardCanvasHandle = {
    * 因此载入结果会像用户手动改画一样同步给协作者，而不是只在本标签页可见。
    */
   replaceElements: (elements: readonly any[]) => void;
+  /**
+   * AI 可编辑图表：把服务端 plan 转成原生 Excalidraw 元素后整体插入视口中心。
+   * 返回 false 表示画布未就绪或 plan 无法转换；调用方提示重试，画布保持原样。
+   */
+  insertAiDiagram: (plan: AiDiagramPlan) => boolean;
 };
 
 type Props = {
   initialElements: readonly any[];
+  /** 当前画板 id：缺字提示的关闭状态、跳转字体页与板级字体地址都要用它 */
+  boardId?: string;
+  /**
+   * 快照/本地缓存随场景携带的字体映射（数字 id → slug）。
+   * 缺省时按元素和本地目录现算，老数据也能工作。
+   */
+  fontManifest?: readonly SceneFontRef[];
   /** 覆盖后的有效时辰：夜档给 Excalidraw 深色，晨/暮只给默认白纸加一层温度 */
   period: Period;
   viewModeEnabled?: boolean;
@@ -119,7 +153,7 @@ const sceneKeyOf = (elements: readonly any[]) =>
  * 远端/快照里的图片元素只带 `fileId`（= assetId），由这里按签名 URL 拉回字节补进 `addFiles`，
  * 元素先到、字节后到时会有背压重试，不会留下永久破图。
  */
-export function BoardCanvas({ initialElements, period, viewModeEnabled, shareToken, onApiReady, onOps, onCloudLoad, inspectorCollapsed, onOpenInspector, canPersistEmoji, onUploadEmojiImage }: Props) {
+export function BoardCanvas({ initialElements, boardId, fontManifest, period, viewModeEnabled, shareToken, onApiReady, onOps, onCloudLoad, inspectorCollapsed, onOpenInspector, canPersistEmoji, onUploadEmojiImage }: Props) {
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   /**
    * 画布自己的时辰：夜间跨档时故意比 chrome 慢 140ms，让纸色遮罩先淡入，
@@ -130,6 +164,20 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
   const [paperFlash, setPaperFlash] = useState<{ key: number; color: string } | null>(null);
   /** 素材库 hook 需要 api 作为依赖，ref 变化不会触发重渲染，这里额外存一份 state */
   const [excalidrawApi, setExcalidrawApi] = useState<ExcalidrawImperativeAPI | null>(null);
+  /**
+   * 账号字体必须在 `<Excalidraw>` 首次渲染前注册：字体选择器在首帧
+   * `useMemo(..., [])` 里读取注册表，挂载后再注册不会出现在列表里。
+   */
+  const [fontsReady, setFontsReady] = useState(false);
+  /** 场景里引用了当前账号未添加的字体（数字 id → 展示名） */
+  const [missingFonts, setMissingFonts] = useState<MissingFont[]>([]);
+  /** 「一键补齐」进行中与结果提示（含上限反馈） */
+  const [fontFillBusy, setFontFillBusy] = useState(false);
+  const [fontFillNotice, setFontFillNotice] = useState<FontFillNotice | null>(null);
+  /** 已手动关闭的提示签名；同时写入 sessionStorage，刷新后不再打扰 */
+  const [dismissedSigs, setDismissedSigs] = useState<Set<string>>(() => new Set());
+  const missingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const missingSigRef = useRef("");
   // 接管素材库的加载/保存：内容来自 localStorage，首次为空时播种首批 P0 模板
   useSeedLibrary(excalidrawApi);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -152,6 +200,193 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
   const loadingFilesRef = useRef(new Set<string>());
   /** 正在从素材库重建字节的表情包 fileId（含历史 `emoji:<id>` 格式） */
   const loadingEmojiRef = useRef(new Set<string>());
+
+  /** 数字 id → 目录条目：优先用场景携带的 slug（别的部署可能发布过更多字体），再回退本地目录 */
+  const sceneFontForId = useCallback(
+    (id: number): LibraryFont | undefined => {
+      const slug = fontManifest?.find((item) => item.id === id)?.slug;
+      return (slug ? libraryFontOfSlug(slug) : undefined) ?? libraryFontOfExcalidrawId(id);
+    },
+    [fontManifest],
+  );
+
+  /** 已尝试自动加载的场景字体 id：失败也不在每次 onChange 重试 */
+  const sceneFontAttemptsRef = useRef(new Set<number>());
+
+  /**
+   * 打开别人保存的板 / 旧快照时，把场景文本实际用到的字体按映射**只为显示**注册进来。
+   *
+   * 走板级字体接口：能读这块板即可取字形，不写入账号收藏、不占 20 款上限。
+   * 这样换账号 / 换机器打开时不会再回退成默认字体，也不会替用户静默「安装」字体。
+   */
+  const autoActivateSceneFonts = useCallback(
+    async (elements: readonly any[]) => {
+      if (!boardId) return;
+      const registered = registeredFontIds();
+      const pending = new Map<number, LibraryFont>();
+      let sampleText = "";
+      for (const element of elements) {
+        if (element?.isDeleted || element?.type !== "text") continue;
+        const id = Number((element as { fontFamily?: unknown }).fontFamily);
+        if (!Number.isFinite(id) || id < BASE_FONT_ID) continue;
+        const text = String((element as { text?: unknown }).text ?? "");
+
+        if (pending.has(id)) {
+          sampleText += text;
+          continue;
+        }
+        if (registered.has(id) || sceneFontAttemptsRef.current.has(id)) continue;
+        const font = sceneFontForId(id);
+        if (!font) continue;
+        sceneFontAttemptsRef.current.add(id);
+        pending.set(id, font);
+        sampleText += text;
+      }
+      if (pending.size === 0) return;
+      try {
+        await activateBoardFonts([...pending.values()], boardId, sampleText.slice(0, 2000));
+      } catch (err) {
+        console.warn("[fonts] 画板字体自动加载失败", err);
+      }
+    },
+    [boardId, sceneFontForId],
+  );
+
+  /**
+   * 扫描场景文本引用的字体 id：**账号未添加**（或素材册里没有）的进入提示。
+   * 已通过板级接口自动显示的场景字体仍会提示，因为「显示」不等于「添加到账号」；
+   * 是否占用 20 款上限由用户点击补齐时再决定。
+   */
+  const scanMissingFonts = useCallback(
+    (elements: readonly any[]) => {
+      void autoActivateSceneFonts(elements);
+
+      const ids = new Set<number>();
+      for (const element of elements) {
+        if (element?.isDeleted || element?.type !== "text") continue;
+        const id = Number((element as { fontFamily?: unknown }).fontFamily);
+        if (!Number.isFinite(id) || id < BASE_FONT_ID) continue;
+        const font = sceneFontForId(id);
+        if (!font || !isFontInstalled(font.slug)) ids.add(id);
+      }
+      const sorted = [...ids].sort((a, b) => a - b);
+      const signature = sorted.join(",");
+      if (signature === missingSigRef.current) return;
+      missingSigRef.current = signature;
+      // 缺口集合变了，上一次「已补齐/因上限未装」的结果不再对应当前场景
+      setFontFillNotice(null);
+      setMissingFonts(
+        sorted.map((id) => ({
+          id,
+          name: sceneFontForId(id)?.name ?? `未知字体（ID ${id}）`,
+        })),
+      );
+    },
+    [autoActivateSceneFonts, sceneFontForId],
+  );
+
+  /** 连续编辑时 200ms 合并一次扫描，避免每帧遍历场景 */
+  const scheduleMissingScan = useCallback(
+    (elements: readonly any[]) => {
+      if (missingTimerRef.current !== null) clearTimeout(missingTimerRef.current);
+      missingTimerRef.current = setTimeout(() => scanMissingFonts(elements), 200);
+    },
+    [scanMissingFonts],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (missingTimerRef.current !== null) clearTimeout(missingTimerRef.current);
+    };
+  }, []);
+
+  // 字体注册完成后先扫一遍初始场景；后续增量由 onChange 触发
+  useEffect(() => {
+    if (fontsReady) scanMissingFonts(initialElements);
+  }, [fontsReady, initialElements, scanMissingFonts]);
+
+  /**
+   * 一键补齐：把本板实际用到、且账号还没有的字体一次装完。
+   * 服务端按剩余名额决定装哪些；被上限挡下的会在提示里逐款列出。
+   * 装完立即走注册链路并加载字形，画板无需刷新。
+   */
+  const fillMissingFonts = useCallback(async () => {
+    if (fontFillBusy) return;
+
+    const unknownNames = missingFonts.filter((font) => !sceneFontForId(font.id)).map((font) => font.name);
+    const slugs = [
+      ...new Set(
+        missingFonts.flatMap((font) => {
+          const item = sceneFontForId(font.id);
+          return item ? [item.slug] : [];
+        }),
+      ),
+    ];
+
+    setFontFillNotice(null);
+    if (slugs.length === 0) {
+      setFontFillNotice({
+        kind: "error",
+        installedNames: [],
+        blockedNames: [],
+        unknownNames,
+        limit: MAX_INSTALLED_FONTS,
+        used: 0,
+        message: "当前画板使用的字体不在素材册中，无法自动补齐。",
+      });
+      return;
+    }
+
+    setFontFillBusy(true);
+    try {
+      const result = await addInstalledFontsBatch(slugs);
+      // 已拥有的字体也重新激活一次：可能是开板时字体加载超时，点击补齐正好补上
+      const activateFonts = [...new Set([...result.installed, ...result.already])].flatMap((slug) => {
+        const font = libraryFontOfSlug(slug);
+        return font ? [font] : [];
+      });
+
+      if (activateFonts.length > 0) {
+        const elements = (apiRef.current?.getSceneElements() ?? initialElements) as readonly any[];
+        const activeIds = new Set(activateFonts.map((font) => font.excalidrawId));
+        const sampleText = elements
+          .filter(
+            (element) =>
+              !element?.isDeleted &&
+              element?.type === "text" &&
+              activeIds.has(Number((element as { fontFamily?: unknown }).fontFamily)),
+          )
+          .map((element) => String((element as { text?: unknown }).text ?? ""))
+          .join("")
+          .slice(0, 2000);
+
+        await activateAccountFonts(activateFonts, sampleText);
+        apiRef.current?.refresh();
+        scanMissingFonts((apiRef.current?.getSceneElements() ?? initialElements) as readonly any[]);
+      }
+
+      setFontFillNotice({
+        kind: result.blocked.length > 0 ? "partial" : "success",
+        installedNames: result.installed.map((slug) => libraryFontOfSlug(slug)?.name ?? slug),
+        blockedNames: result.blocked.map((slug) => libraryFontOfSlug(slug)?.name ?? slug),
+        unknownNames,
+        limit: result.limit,
+        used: result.used,
+      });
+    } catch (err) {
+      setFontFillNotice({
+        kind: "error",
+        installedNames: [],
+        blockedNames: [],
+        unknownNames,
+        limit: MAX_INSTALLED_FONTS,
+        used: 0,
+        message: err instanceof Error ? err.message : "一键补齐失败，请稍后再试。",
+      });
+    } finally {
+      setFontFillBusy(false);
+    }
+  }, [fontFillBusy, initialElements, missingFonts, scanMissingFonts, sceneFontForId]);
 
   /**
    * 把场景里缺字节的图片元素补齐；元素先到/字节慢到都靠这里收敛。
@@ -310,6 +545,38 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
         }) as any,
       ]);
     },
+    insertAiDiagram: (plan) => {
+      const api = apiRef.current;
+      if (!api) return false;
+
+      // 先在内存里完整构建；任何失败都不碰画布，避免落半成品
+      let built: ReturnType<typeof buildAiDiagramElements>;
+      try {
+        built = buildAiDiagramElements(plan);
+      } catch (err) {
+        console.warn("[ai-diagram] 图表元素构建失败", err);
+        return false;
+      }
+
+      const state = api.getAppState();
+      const rect = containerRef.current?.getBoundingClientRect();
+      const zoom = state.zoom.value || 1;
+      const centerX = rect ? rect.width / 2 / zoom - state.scrollX : 0;
+      const centerY = rect ? rect.height / 2 / zoom - state.scrollY : 0;
+      const dx = centerX - (built.minX + built.width / 2);
+      const dy = centerY - (built.minY + built.height / 2);
+      const elements = built.elements.map((element) => ({
+        ...element,
+        x: (typeof element.x === "number" ? element.x : 0) + dx,
+        y: (typeof element.y === "number" ? element.y : 0) + dy,
+      }));
+
+      api.updateScene({
+        elements: [...api.getSceneElements(), ...elements],
+        captureUpdate: CaptureUpdateAction.IMMEDIATELY,
+      });
+      return true;
+    },
   };
 
   /**
@@ -384,6 +651,19 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
     return () => observer.disconnect();
   }, []);
 
+  // 账号字体：先拉收藏再注册，失败/超时也继续渲染画板（只是没有自定义字体）
+  useEffect(() => {
+    let alive = true;
+    void prepareBoardFonts()
+      .catch((err) => console.warn("[fonts] 账号字体加载失败", err))
+      .finally(() => {
+        if (alive) setFontsReady(true);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   // 库自带 zh-CN 语言包未覆盖的新词条：整包切换后仍有少量英文回退，这里做兜底替换
   useEffect(() => installExcalidrawZhFallback(), []);
 
@@ -444,6 +724,24 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
     excalidrawApi.updateScene({ appState: { viewBackgroundColor: target } });
   }, [excalidrawApi, themePeriod]);
 
+  // 字体注册完成前先挂空容器，避免 Excalidraw 提前渲染字体选择器
+  if (!fontsReady) {
+    return (
+      <div
+        ref={containerRef}
+        aria-busy="true"
+        style={{ height: "100%", width: "100%", position: "relative" }}
+      />
+    );
+  }
+
+  const missingSignature = missingFonts.map((font) => font.id).join(",");
+  const missingDismissKey = `wb:missing-fonts:${boardId ?? "board"}:${missingSignature}`;
+  const missingDismissed =
+    missingFonts.length > 0 &&
+    (dismissedSigs.has(missingDismissKey) ||
+      (typeof window !== "undefined" && window.sessionStorage.getItem(missingDismissKey) === "1"));
+
   return (
     <div ref={containerRef} style={{ height: "100%", width: "100%", position: "relative" }}>
       <Excalidraw
@@ -483,6 +781,7 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
           dockedSidebarBreakpoint: 1,
         }}
         onChange={(elements) => {
+          scheduleMissingScan(elements);
           if (suppressDeriveRef.current > 0) {
             suppressDeriveRef.current -= 1;
             // 远端回放只在 React 提交时回调一次，批量 updateScene 会让计数大于实际回调数；
@@ -587,6 +886,31 @@ export function BoardCanvas({ initialElements, period, viewModeEnabled, shareTok
           className="wb-canvas__paper-flash"
           style={{ background: paperFlash.color }}
           aria-hidden="true"
+        />
+      ) : null}
+      {fontFillNotice || (missingFonts.length > 0 && !missingDismissed) ? (
+        <MissingFontsBanner
+          fonts={missingFonts}
+          busy={fontFillBusy}
+          notice={fontFillNotice}
+          onFill={() => void fillMissingFonts()}
+          onOpenFonts={() => {
+            // `from` 必须是完整站内路径：素材册按 `/board/<id>` 白名单校验后
+            // 才能把「插入到画板 / 返回画板」带回原画板。
+            const href = boardId
+              ? `/library?scope=font&from=${encodeURIComponent(`/board/${boardId}`)}`
+              : "/library?scope=font";
+            // 优先独立窗口，原画板原样保留；被拦截时回退整页跳转
+            if (tryOpenLibraryWindow(href)) return;
+            window.location.assign(href);
+          }}
+          onDismiss={() => {
+            setFontFillNotice(null);
+            if (typeof window !== "undefined") {
+              window.sessionStorage.setItem(missingDismissKey, "1");
+            }
+            setDismissedSigs((prev) => new Set(prev).add(missingDismissKey));
+          }}
         />
       ) : null}
     </div>

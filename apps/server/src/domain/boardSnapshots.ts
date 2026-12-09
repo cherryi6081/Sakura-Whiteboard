@@ -1,20 +1,36 @@
+import { sceneFontManifest, type SceneFontRef } from '@whiteboard/shared';
 import { pool } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
 
 /** 每累计这么多条 op 落一份快照；与客户端 resyncThreshold（500）错开一个量级 */
 export const SNAPSHOT_OP_INTERVAL = 100;
-/** 每块板保留最近几份（迁移 0001 的约定） */
-export const SNAPSHOT_KEEP = 5;
+/**
+ * 每块板保留最近几份。
+ *
+ * 0001 时只服务加载、留 5 份够用；0024 起快照同时是用户可见的「自动保存点」，
+ * 也是回滚重放的起点。保留 20 份（约 2000 条 op）让回滚不必频繁从空板重放，
+ * 又不至于让整板 JSON 副本无限增长。
+ */
+export const SNAPSHOT_KEEP = 20;
 
 export type BoardSnapshot = {
   seq: number;
   elements: Record<string, unknown>[];
+  /**
+   * 快照里文本元素实际引用的字体 id → slug。
+   *
+   * 只存这层映射而不是字形：换账号/换机器打开时，客户端据此把这些字体按
+   * 画板级地址注册进画布，不再要求对方先把字体「添加到账号」。
+   * 老快照没有该字段时由读取方按元素现算，保持向后兼容。
+   */
+  fonts: SceneFontRef[];
 };
 
 type ElementRow = {
   element_id: string;
   version: string;
   version_nonce: string;
+  zindex_key: string;
   data: Record<string, unknown>;
 };
 
@@ -40,7 +56,7 @@ export async function takeSnapshot(boardId: string): Promise<number | null> {
     if (seq <= 0) return null;
 
     const { rows } = await pool.query<ElementRow>(
-      `select element_id, version, version_nonce, data
+      `select element_id, version, version_nonce, zindex_key, data
          from elements
         where board_id = $1 and is_deleted = false
         order by zindex_key asc, element_id asc`,
@@ -51,14 +67,18 @@ export async function takeSnapshot(boardId: string): Promise<number | null> {
       id: row.element_id,
       version: Number(row.version),
       versionNonce: Number(row.version_nonce),
+      // 0024：回滚重放需要知道当时的 z 序；老快照没有该字段，调用方用当前值兜底
+      zindexKey: row.zindex_key ?? '',
       isDeleted: false,
     }));
+    // 字体映射与元素同一次落盘：只多一个很小的数组，不额外读表，也不影响 op 主链路
+    const fonts = sceneFontManifest(elements);
 
     await pool.query(
       `insert into board_snapshots (board_id, seq, state)
        values ($1, $2, $3::jsonb)
        on conflict (board_id, seq) do nothing`,
-      [boardId, seq, JSON.stringify({ elements })],
+      [boardId, seq, JSON.stringify({ elements, fonts })],
     );
     // 只留最近 SNAPSHOT_KEEP 份：老的压缩点没有补拉价值，留着只会拖慢 max(seq) 查询
     await pool.query(
@@ -87,13 +107,16 @@ export async function maybeSnapshotBoard(boardId: string, lastSeq: number): Prom
 
 /** 读最新快照；没有返回 null，由调用方回退到现算。 */
 export async function latestSnapshot(boardId: string): Promise<BoardSnapshot | null> {
-  const { rows } = await pool.query<{ seq: string; state: { elements?: Record<string, unknown>[] } }>(
-    'select seq, state from board_snapshots where board_id = $1 order by seq desc limit 1',
-    [boardId],
-  );
+  const { rows } = await pool.query<{
+    seq: string;
+    state: { elements?: Record<string, unknown>[]; fonts?: SceneFontRef[] };
+  }>('select seq, state from board_snapshots where board_id = $1 order by seq desc limit 1', [boardId]);
   const row = rows[0];
   if (!row) return null;
-  return { seq: Number(row.seq), elements: Array.isArray(row.state?.elements) ? row.state.elements : [] };
+  const elements = Array.isArray(row.state?.elements) ? row.state.elements : [];
+  // 0022 之前落的老快照没有 fonts：按元素现算，客户端拿到的字段形状保持一致
+  const fonts = Array.isArray(row.state?.fonts) ? row.state.fonts : sceneFontManifest(elements);
+  return { seq: Number(row.seq), elements, fonts };
 }
 
 /** 快照写入失败只影响读路径的性能，不能把写 op 的主链路带崩。 */

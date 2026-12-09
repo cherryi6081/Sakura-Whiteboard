@@ -122,6 +122,66 @@ export type MemberRemovedPayload = {
   at: number;
 };
 
+/** 整板重置：回滚后服务端已把元素表改写成目标版本，客户端直接重载即可 */
+export type BoardResetPayload = {
+  boardId: string;
+  seq: number;
+  targetSeq?: number;
+  by?: string;
+  reason: "rollback";
+  at: number;
+};
+
+/** 演示视口：Excalidraw 场景坐标（缩放 + 平移），观众端按自己的画布尺寸还原。 */
+export type PresentationViewport = {
+  zoom: number;
+  scrollX: number;
+  scrollY: number;
+};
+
+/** 演示开始 / 新加入者恢复的完整状态。 */
+export type PresentationStartPayload = {
+  boardId: string;
+  presenterConnectionId: string;
+  presenterIdentity: string;
+  presenterDisplayName: string;
+  frameIds: string[];
+  index: number;
+  frameId: string | null;
+  startedAt: number;
+  viewport: PresentationViewport | null;
+  at: number;
+};
+
+export type PresentationFramePayload = {
+  boardId: string;
+  index: number;
+  frameId: string | null;
+  at: number;
+};
+
+export type PresentationViewportPayload = {
+  boardId: string;
+  viewport: PresentationViewport;
+  at: number;
+};
+
+export type PresentationLaserPayload = {
+  boardId: string;
+  connectionId: string;
+  x: number;
+  y: number;
+  active: boolean;
+  color: string;
+  at: number;
+};
+
+export type PresentationEndPayload = {
+  boardId: string;
+  reason?: string;
+  at: number;
+};
+
 export type ConnectionStatus = "connecting" | "connected" | "disconnected";
 
 export type BoardSocketHandlers = {
@@ -137,12 +197,26 @@ export type BoardSocketHandlers = {
   onMemberRemoved: (payload: MemberRemovedPayload) => void;
   /** M5-3：分享链接被吊销 / 权限变更，服务端会先发这个事件再断开连接 */
   onShareEnded?: (payload: { reason: "revoked" | "changed" }) => void;
+  /** 0024：有人执行了整板回滚，本地需要丢弃队列并重载快照 */
+  onBoardReset?: (payload: BoardResetPayload) => void;
+  /** 演示：开始 / 恢复、切换 Frame、视口、激光点、结束 */
+  onPresentationStart?: (payload: PresentationStartPayload) => void;
+  onPresentationFrame?: (payload: PresentationFramePayload) => void;
+  onPresentationViewport?: (payload: PresentationViewportPayload) => void;
+  onPresentationLaser?: (payload: PresentationLaserPayload) => void;
+  onPresentationEnd?: (payload: PresentationEndPayload) => void;
 };
 
 export type BoardSocket = {
   socket: Socket;
   submit: (batch: OpBatch) => void;
   sendCursor: (x: number, y: number) => void;
+  /** 演示控制（仅可编辑成员有效，服务端会再校验） */
+  startPresentation: (frameIds: string[]) => void;
+  endPresentation: () => void;
+  gotoPresentationFrame: (index: number, frameId: string | null) => void;
+  sendPresentationViewport: (viewport: PresentationViewport) => void;
+  sendPresentationLaser: (x: number, y: number, active: boolean) => void;
   /** 调试/验收用：手动断开（会关闭自动重连），重新 `connect()` 后 join 会再次执行。 */
   disconnect: () => void;
   connect: () => void;
@@ -197,6 +271,30 @@ export function createBoardSocket(options: {
   socket.on("share:ended", (payload: { reason?: "revoked" | "changed" }) => {
     handlers.onShareEnded?.({ reason: payload?.reason ?? "revoked" });
   });
+  socket.on("board:reset", (payload: BoardResetPayload | undefined) => {
+    if (!payload || typeof payload.boardId !== "string") return;
+    handlers.onBoardReset?.(payload);
+  });
+  socket.on("present:start", (payload: PresentationStartPayload | undefined) => {
+    if (!payload || typeof payload.boardId !== "string" || !Array.isArray(payload.frameIds)) return;
+    handlers.onPresentationStart?.(payload);
+  });
+  socket.on("present:frame", (payload: PresentationFramePayload | undefined) => {
+    if (!payload || typeof payload.boardId !== "string") return;
+    handlers.onPresentationFrame?.(payload);
+  });
+  socket.on("present:viewport", (payload: PresentationViewportPayload | undefined) => {
+    if (!payload || typeof payload.boardId !== "string" || !payload.viewport) return;
+    handlers.onPresentationViewport?.(payload);
+  });
+  socket.on("present:laser:frame", (payload: PresentationLaserPayload | undefined) => {
+    if (!payload || typeof payload.boardId !== "string") return;
+    handlers.onPresentationLaser?.(payload);
+  });
+  socket.on("present:end", (payload: PresentationEndPayload | undefined) => {
+    if (!payload || typeof payload.boardId !== "string") return;
+    handlers.onPresentationEnd?.(payload);
+  });
 
   return {
     socket,
@@ -205,6 +303,21 @@ export function createBoardSocket(options: {
     },
     sendCursor(x, y) {
       socket.emit("cursor:move", { x, y });
+    },
+    startPresentation(frameIds) {
+      socket.emit("present:start", { frameIds });
+    },
+    endPresentation() {
+      socket.emit("present:end", {});
+    },
+    gotoPresentationFrame(index, frameId) {
+      socket.emit("present:goto", { index, frameId });
+    },
+    sendPresentationViewport(viewport) {
+      socket.emit("present:viewport", viewport);
+    },
+    sendPresentationLaser(x, y, active) {
+      socket.emit("present:laser", { x, y, active });
     },
     disconnect() {
       socket.disconnect();

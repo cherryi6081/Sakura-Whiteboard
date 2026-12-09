@@ -9,15 +9,15 @@ import { AccountSettingsDialog, oauthBindErrorMessage } from "../auth/AccountSet
 import { ClaimDialog } from "../auth/ClaimDialog";
 import { migrateGuestLocalData } from "../auth/claimLocalData";
 import { clearClaimIntentFromBoard, hasClaimIntentFromBoard, markClaimIntentFromBoard } from "../auth/claimIntent";
-import { markPublicSaveAsked, markPublicSaveFromList, shouldOfferPublicSave } from "../auth/publicBoardSave";
+import { markPublicSaveAsked, shouldOfferPublicSave } from "../auth/publicBoardSave";
 import { PublicBoardSaveDialog } from "../board/PublicBoardSaveDialog";
-import { fetchSnapshot } from "../collab/boardApi";
 import { SaveToAccountBanner } from "../auth/GuestBadge";
 import {
   batchPinBoards,
   batchTrashBoards,
   createShareLink,
   fetchAllBoards,
+  fetchGuestBoards,
   fetchTrashCount,
   renameBoard,
   reorderBoard,
@@ -56,6 +56,7 @@ import {
 import { publishLogout, subscribeLogout } from "../auth/authEvents";
 import { SakuraBranch } from "./SakuraBranch";
 import { createBoardMessage, useCreateBoard, type CreateBoardFailureKind } from "./useCreateBoard";
+import { NewBoardDialog } from "./NewBoardDialog";
 import { skeletonVisible, useSkeletonPhase } from "./useSkeletonPhase";
 import { IconAlert, IconBoard, IconCheck, IconFlower, IconLogout, IconMore, IconPin, IconPlus, IconTrash } from "../ui/icons";
 import { DialogClose } from "../ui/DialogClose";
@@ -65,6 +66,7 @@ import type { SpaceSummary } from "@whiteboard/shared";
 import { LIMITS, PUBLIC_BOARD_ID, PUBLIC_BOARD_TITLE } from "@whiteboard/shared";
 import { fetchSpaces } from "./spaceApi";
 import { SpaceSwitcher } from "./SpaceSwitcher";
+import { NotificationBell } from "../notifications/NotificationBell";
 import { SpaceSettings } from "./SpaceSettings";
 
 /**
@@ -158,42 +160,59 @@ const SAVE_BANNER_KEY = "wb:saveBannerDismissed";
  */
 const BOARD_ORIGIN_LOGIN_HREF = "/login?next=%2Fboards&from=board";
 
-/** 列表页不在公共板文档内，先看一眼公共板快照，决定登录后要不要问「保存当前公共板」。 */
-async function publicBoardHasContent(): Promise<boolean> {
-  try {
-    const res = await Promise.race([
-      fetchSnapshot(PUBLIC_BOARD_ID),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-    ]);
-    return Boolean(res && res.ok && res.data.elements.length > 0);
-  } catch {
-    return false;
-  }
-}
-
+/**
+ * 游客态列表页的登录入口：只落认领意图。
+ * 现在游客列表展示的是自己的草稿板，登录后由认领横幅处理转入；
+ * 不再去探测公共演示板内容（那条路径只在公共板页面内使用）。
+ */
 async function startBoardOriginLogin(): Promise<void> {
   markClaimIntentFromBoard();
-  const hasContent = await publicBoardHasContent();
-  markPublicSaveFromList(PUBLIC_BOARD_ID, hasContent);
   window.location.href = BOARD_ORIGIN_LOGIN_HREF;
 }
 
 /**
- * 游客视图只有一张卡：所有人共用的公共临时板。
+ * 游客视图：自己的一块草稿板 + 公共演示沙盒（`publicBoard`）。
  *
- * 不再读取 `localStorage` 的游客"最近打开"——临时板已经收敛成固定 id，
- * 本机不再累积多块板，也不会出现"卡片在但打不开"的旧条目。
- * 历史游客板仍留在服务端（可按认领流程转入账号），只是不在这里展示。
+ * 草稿板由服务端按签名 `wb_gid` 惰性创建，列表从 `/api/guest/boards` 读取；
+ * 本机 `localStorage` 的"最近打开"不再参与游客列表。
  */
-function guestBoardItems(): RecentBoard[] {
-  return [
-    {
-      id: PUBLIC_BOARD_ID,
-      title: PUBLIC_BOARD_TITLE,
-      lastEditedAt: new Date().toISOString(),
+function guestBoardItems(source?: {
+  draft?: RecentBoard | null;
+  publicBoard?: { id: string; title: string; lastEditedAt?: string } | null;
+}): RecentBoard[] {
+  if (!source) {
+    // 接口失败 / 身份未知时的兜底：至少保留公共演示沙盒入口，不把游客困在空列表
+    return [
+      {
+        id: PUBLIC_BOARD_ID,
+        title: PUBLIC_BOARD_TITLE,
+        lastEditedAt: new Date().toISOString(),
+        pinned: false,
+      },
+    ];
+  }
+  const items: RecentBoard[] = [];
+  if (source.draft) items.push({ ...source.draft, pinned: false });
+  if (source.publicBoard) {
+    items.push({
+      id: source.publicBoard.id,
+      title: source.publicBoard.title,
+      lastEditedAt: source.publicBoard.lastEditedAt ?? new Date().toISOString(),
       pinned: false,
-    },
-  ];
+    });
+  }
+  return items;
+}
+
+/** 读取当前游客的草稿板列表；失败时回退到公共演示沙盒。 */
+async function loadGuestBoardItems(): Promise<RecentBoard[]> {
+  const result = await fetchGuestBoards();
+  if (!result.ok) return guestBoardItems();
+  const draft = result.data.boards[0];
+  return guestBoardItems({
+    draft: draft ? { id: draft.id, title: draft.title, lastEditedAt: draft.lastEditedAt } : null,
+    publicBoard: result.data.publicBoard,
+  });
 }
 /** 700 以下交给 CSS 单列滚动，不再按宽度均分 */
 const MOBILE_BREAKPOINT = 700;
@@ -290,6 +309,7 @@ export function BoardsPage() {
   const [movedId, setMovedId] = useState<string | null>(null);
   const [sortBusy, setSortBusy] = useState(false);
   const [picker, setPicker] = useState<{ board: CardModel; group: DragGroupKey } | null>(null);
+  const [newBoardOpen, setNewBoardOpen] = useState(false);
   const [pickTarget, setPickTarget] = useState(0);
   const [kbPick, setKbPick] = useState<string | null>(null);
   const [liveText, setLiveText] = useState("");
@@ -339,7 +359,7 @@ export function BoardsPage() {
         setView({ kind: "unknown" });
         return;
       }
-      // 401：确实未登录，列表只剩公共临时板，不保留任何服务端列表/空间/计数状态
+      // 401：确实未登录，列表切到游客自己的草稿板 + 公共演示沙盒
       setActiveOwner(GUEST_OWNER);
       setOwner(GUEST_OWNER);
       setSpaces([]);
@@ -350,7 +370,7 @@ export function BoardsPage() {
       setMeMethods([]);
       setAccountOpen(false);
       setAccountNotice(null);
-      setView({ kind: "guest", items: guestBoardItems() });
+      setView({ kind: "guest", items: await loadGuestBoardItems() });
       return;
     }
     const currentOwner = userOwner(me.data.user.id);
@@ -574,7 +594,11 @@ export function BoardsPage() {
   const switchToGuest = useCallback(() => {
     setActiveOwner(GUEST_OWNER);
     setOwner(GUEST_OWNER);
+    // 先给出兜底视图，再异步换成服务端草稿板，避免退出瞬间读上一账号的列表
     setView({ kind: "guest", items: guestBoardItems() });
+    void loadGuestBoardItems().then((items) => {
+      setView((current) => (current.kind === "guest" ? { ...current, items } : current));
+    });
     setSpaces([]);
     setSpaceId("");
     spaceIdRef.current = "";
@@ -713,6 +737,18 @@ export function BoardsPage() {
 
   const isGuest = view.kind === "guest";
   const listReady = view.kind === "user" || view.kind === "guest";
+
+  /**
+   * 新建入口：登录用户先选模板，团队空间与个人空间走同一套；
+   * 游客的「新建」只会打开那块固定草稿板，不适用模板落图，保持直达。
+   */
+  const openNewBoard = () => {
+    if (isGuest) {
+      void start();
+      return;
+    }
+    setNewBoardOpen(true);
+  };
   const searching = query.trim() !== "";
   const cards: CardModel[] = !listReady
     ? []
@@ -741,21 +777,21 @@ export function BoardsPage() {
           isOwn: item.isOwn,
           thumbnailUrl: item.thumbnailUrl,
         }))
-      // 游客列表在本机，搜索只能本地过滤（不改 view state，只影响渲染）
-      : sortBoards(
-          view.items.filter((item) => matchesBoardTitle(item.title, query)),
-          sortMode,
-        ).map((item) => ({
-          id: item.id,
-          title: item.title,
-          lastEditedAt: item.lastEditedAt,
-          pinned: false,
-          badge: "公共板",
-          badgeTone: "guest",
-          role: "editor",
-          guest: true,
-          publicBoard: true,
-        }));
+      // 游客列表：草稿板在前、公共演示沙盒在后；搜索只做本地过滤，不按时间重排
+      : view.items
+          .filter((item) => matchesBoardTitle(item.title, query))
+          .map((item) => ({
+            id: item.id,
+            title: item.title,
+            lastEditedAt: item.lastEditedAt,
+            pinned: false,
+            badge: item.id === PUBLIC_BOARD_ID ? "公共板" : "草稿板",
+            badgeTone: "guest",
+            role: "editor",
+            guest: true,
+            // 游客卡片不提供改名/置顶/删除等单板操作
+            publicBoard: true,
+          }));
 
   const cardsReady = listReady && thumbsReady;
   // 搜索无结果有专属空态，这里只在没搜索时展示原有空态；已归档视图用专属空态
@@ -1960,6 +1996,7 @@ export function BoardsPage() {
           />
         ) : null}
         <div className="wb-board__spacer" />
+        {view.kind === "user" ? <NotificationBell /> : null}
         {view.kind === "user" ? (
           <a className="wb-trash__nav" href="/boards/trash" data-testid="boards-trash-link">
             <IconTrash size={15} />
@@ -2044,14 +2081,14 @@ export function BoardsPage() {
             <div className="wb-boards__headline">
               <p className="wb-boards__eyebrow">
                 {isGuest
-                  ? "所有人共用的一块板"
+                  ? "你的游客草稿板 · 仅本浏览器可见"
                   : currentSpace?.kind === "team"
                     ? `团队空间 · ${currentSpace.memberCount} 位成员`
                     : "个人空间 · 只有你能看到"}
               </p>
               <div className="wb-boards__titleline">
                 <h1 className="wb-display">
-                  {isGuest ? "公共临时板" : currentSpace?.kind === "team" ? currentSpace.name : "我的白板"}
+                  {isGuest ? "我的草稿板" : currentSpace?.kind === "team" ? currentSpace.name : "我的白板"}
                 </h1>
                 {!isGuest && currentSpace ? (
                   <span className={`wb-space-role wb-space-role--${role}`} data-testid="space-role">
@@ -2062,9 +2099,9 @@ export function BoardsPage() {
                   isGuest ? (
                     <span
                       className="wb-boards__count"
-                      title="所有未登录访客打开的都是这一块板，任何人的清空都会影响所有人"
+                      title="游客草稿板按签名浏览器隔离，每人最多一块；登录后可转入账号"
                     >
-                      任何人可编辑
+                      仅你可见
                     </span>
                   ) : (
                     <span className="wb-boards__count wb-nums" title="当前空间的白板总数">
@@ -2160,13 +2197,13 @@ export function BoardsPage() {
                       data-testid="boards-reset-public"
                     >
                       <IconTrash />
-                      清空
+                      清空公共板
                     </button>
                   ) : null}
                   <button
                     className="wb-btn wb-btn--primary wb-btn--pill"
                     type="button"
-                    onClick={() => void start()}
+                    onClick={openNewBoard}
                     disabled={busy}
                     data-testid="boards-new"
                   >
@@ -2176,7 +2213,7 @@ export function BoardsPage() {
                         ? "还在连接…"
                         : "正在打开…"
                       : isGuest
-                        ? "打开公共板"
+                        ? "打开草稿板"
                         : "新建白板"}
                   </button>
                 </>
@@ -2283,15 +2320,15 @@ export function BoardsPage() {
             </div>
           ) : (
             <EmptyState
-              title={isGuest ? "还没有打开过白板" : "还没有白板"}
+              title={isGuest ? "还没有草稿板" : "还没有白板"}
               hint={
                 isGuest
-                  ? "打开公共临时板就能立刻开始画；登录后可创建属于自己的白板。"
+                  ? "打开草稿板就能立刻开始画；登录后可把它转入自己的账号。"
                   : currentSpace?.kind === "team"
                     ? "新建一块，空间里的成员都能看到。"
                     : "新建一块，立刻开始画。"
               }
-              onNew={() => void start()}
+              onNew={openNewBoard}
               onLogin={isGuest ? startBoardOriginLogin : undefined}
             />
           )
@@ -2558,6 +2595,18 @@ export function BoardsPage() {
             if (!batchBusy) setTrashConfirm(null);
           }}
           onConfirm={() => void confirmBatchTrash()}
+        />
+      ) : null}
+
+      {newBoardOpen ? (
+        <NewBoardDialog
+          open
+          owner={owner}
+          onClose={() => setNewBoardOpen(false)}
+          onPick={(choice) => {
+            setNewBoardOpen(false);
+            void start(choice);
+          }}
         />
       ) : null}
 

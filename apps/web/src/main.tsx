@@ -31,6 +31,9 @@ void purgeExpiredCache().catch((err) => console.warn("[cache] 过期清理失败
 
 // M3：白板身份**只从地址栏**取；这里不读 localStorage/"上次白板"，避免多标签互相抢板。
 const route = parseBoardRoute(window.location.pathname, window.location.search);
+/** `/library?scope=font` 直接落到「字体素材」分类（画板缺字体提示也走这个入口） */
+const libraryScope =
+  new URLSearchParams(window.location.search).get("scope") === "font" ? "font" : undefined;
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
@@ -59,7 +62,9 @@ createRoot(document.getElementById("root")!).render(
       ) : route.kind === "usage" ? (
         <UsagePage />
       ) : route.kind === "library" ? (
-        <LibraryPage from={route.from} />
+        <LibraryPage from={route.from} initialScope={libraryScope} />
+      ) : route.kind === "library-fonts" ? (
+        <LibraryPage from={route.from} initialScope="font" />
       ) : route.kind === "library-downloads" ? (
         <DownloadsPage from={route.from} />
       ) : route.kind === "spike" ? (

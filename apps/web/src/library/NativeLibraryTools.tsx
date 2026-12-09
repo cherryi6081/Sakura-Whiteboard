@@ -57,6 +57,7 @@ import { useEmojiThumb } from "./emoji/useEmojiThumb";
 import type { EmojiAsset, EmojiTheme } from "./emoji/types";
 import { parseBoardRoute } from "../board/route";
 import { saveBoardUiSnapshot } from "../board/uiSnapshot";
+import { tryOpenLibraryWindow } from "./openLibraryWindow";
 import "./library.css";
 
 /** 数据未就绪时的兜底列表：只用于名称搜索与计数，不参与 DOM 映射 */
@@ -454,7 +455,8 @@ type Props = {
 
 /**
  * 离板去素材册 / 下载页前，把当前侧栏开合记到这块白板名下。
- * 两个目标页都是整页跳转，回来时由 BoardPage 按快照还原；非白板页（已在素材册里）不记。
+ * 素材册优先新窗口打开，画板不卸载；这里的快照只用于弹窗被拦截、
+ * 回退成整页跳转的情况，回来时由 BoardPage 按快照还原。
  */
 function rememberBoardUiBeforeLeaving(
   api: ExcalidrawImperativeAPI | null,
@@ -558,7 +560,7 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
 
   /**
    * 侧栏底部「浏览素材库」是库自渲染的外链按钮，样式与位置保持原样。
-   * 这里只接管点击，指向站内素材库页面，不再额外加一条重复入口。
+   * 这里只接管点击，指向站内素材册；优先开独立窗口，让原窗口的画板保持不动。
    */
   useEffect(() => {
     const intercept = (event: MouseEvent) => {
@@ -567,14 +569,33 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
       if (!link) return;
       event.preventDefault();
       event.stopPropagation();
-      // 先记下侧栏开合，整页跳过去再回来时还原
-      rememberBoardUiBeforeLeaving(api, inspectorCollapsed);
       const from = `${window.location.pathname}${window.location.search}`;
-      window.location.assign(`/library?from=${encodeURIComponent(from)}`);
+      const href = `/library?from=${encodeURIComponent(from)}`;
+      if (tryOpenLibraryWindow(href)) return;
+      // 弹窗被拦截：回退到整页跳转，先记下侧栏开合，返回时还原
+      rememberBoardUiBeforeLeaving(api, inspectorCollapsed);
+      window.location.assign(href);
     };
     document.addEventListener("click", intercept, true);
     return () => document.removeEventListener("click", intercept, true);
   }, [api, inspectorCollapsed]);
+
+  /**
+   * 素材册可能开在另一个窗口：切回画板时重新拉取「已添加的目录项 / 公开包」，
+   * 让添加/移除立即可见，不用刷新画板（画布状态与撤销栈都不丢）。
+   */
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "hidden") return;
+      void loadInstalledThemes(true);
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, []);
 
   // 用户新增/删除/恢复默认后重算（save 会广播）
   useEffect(() => subscribeLibrary(() => setRevision((value) => value + 1)), []);

@@ -68,3 +68,13 @@ export function subscribeExtraThemes(listener: Listener): () => void {
     listeners.delete(listener);
   };
 }
+
+// 素材册可能开在另一个窗口：导入/下载写入 localStorage 后，让画板窗口
+// 丢掉缓存并重算主题列表，切回时立即可见，不需要刷新。
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (event) => {
+    if (event.key !== STORAGE_KEY) return;
+    cache = null;
+    listeners.forEach((listener) => listener());
+  });
+}

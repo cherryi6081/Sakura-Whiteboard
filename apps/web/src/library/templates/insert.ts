@@ -6,7 +6,7 @@ import type { RefObject } from "react";
 import { CaptureUpdateAction, convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { PALETTE } from "../spec";
-import type { Template } from "./index";
+import type { Graphic } from "./index";
 
 const MAX_INSERT = 50;
 const COLUMNS = 4;
@@ -20,7 +20,7 @@ type Built = {
   height: number;
 };
 
-function build(template: Template): Built | null {
+function build(template: Graphic): Built | null {
   const elements = convertToExcalidrawElements(template.build(PALETTE.light)) as any[];
   if (!elements.length) return null;
   let minX = Infinity;
@@ -40,7 +40,7 @@ function build(template: Template): Built | null {
 export function insertTemplates(
   api: ExcalidrawImperativeAPI | null,
   rootRef: RefObject<HTMLDivElement | null>,
-  templates: readonly Template[],
+  templates: readonly Graphic[],
 ): number {
   if (!api || !templates.length) return 0;
   const built = templates

@@ -33,6 +33,8 @@ export type SubmitInput = {
   userId: string | null;
   guestId: string | null;
   op: ElementOp;
+  /** 写入 board_ops.actor_name 的作者展示名 */
+  actorName: string;
 };
 
 export type SubmitOutcome =

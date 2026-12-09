@@ -14,6 +14,10 @@ type RailToolType = Exclude<ToolType, "image">;
 
 type RailTool = { type: RailToolType; label: string; shortcut: string };
 
+/** 「更多工具」里的宿主菜单项：ai-diagram 不是画布工具，点击后交给宿主面板 */
+type HostToolType = "ai-diagram";
+type MoreTool = { type: RailToolType | HostToolType; label: string; shortcut: string };
+
 const CORE_TOOLS: RailTool[] = [
   { type: "hand", label: "抓手", shortcut: "H" },
   { type: "selection", label: "选择", shortcut: "V" },
@@ -26,12 +30,13 @@ const CORE_TOOLS: RailTool[] = [
   { type: "text", label: "文本", shortcut: "T" },
 ];
 
-/** 对应库里「更多工具」菜单：保住框架、嵌入、激光与 AI 框架，不因隐藏横条而丢入口 */
-const MORE_TOOLS: RailTool[] = [
+/** 对应库里「更多工具」菜单：保住框架、嵌入、激光与 AI 入口，不因隐藏横条而丢入口 */
+const MORE_TOOLS: MoreTool[] = [
   { type: "frame", label: "框架", shortcut: "F" },
   { type: "embeddable", label: "网页嵌入", shortcut: "" },
   { type: "laser", label: "激光笔", shortcut: "K" },
-  { type: "magicframe", label: "AI 绘图", shortcut: "" },
+  { type: "magicframe", label: "AI 绘图（图片）", shortcut: "" },
+  { type: "ai-diagram", label: "AI 图表（可编辑）", shortcut: "" },
 ];
 
 function Icon({ children }: { children: ReactNode }) {
@@ -52,7 +57,15 @@ function Icon({ children }: { children: ReactNode }) {
   );
 }
 
-const ICONS: Record<RailToolType | "lock" | "more", ReactNode> = {
+const ICONS: Record<RailToolType | HostToolType | "lock" | "more", ReactNode> = {
+  "ai-diagram": (
+    <Icon>
+      <rect x="9" y="3" width="6" height="5" rx="1" />
+      <rect x="3" y="16" width="6" height="5" rx="1" />
+      <rect x="15" y="16" width="6" height="5" rx="1" />
+      <path d="M12 8v4M12 12H6v4M12 12h6v4" />
+    </Icon>
+  ),
   lock: (
     <Icon>
       <rect x="5" y="10" width="14" height="9" rx="2" />
@@ -151,9 +164,20 @@ type Props = {
   locked: boolean;
   /** 只读/游客只读时整条置灰禁用 */
   disabled?: boolean;
+  /** 「更多工具」里的「AI 绘图」：不走画布工具，打开宿主的提示词面板 */
+  onOpenAiDraw?: () => void;
+  /** 「更多工具」里的「AI 图表」：打开可编辑图表生成面板 */
+  onOpenAiDiagram?: () => void;
 };
 
-export function EditorToolRail({ api, activeTool, locked, disabled = false }: Props) {
+export function EditorToolRail({
+  api,
+  activeTool,
+  locked,
+  disabled = false,
+  onOpenAiDraw,
+  onOpenAiDiagram,
+}: Props) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const moreTriggerRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
@@ -408,7 +432,21 @@ export function EditorToolRail({ api, activeTool, locked, disabled = false }: Pr
                     className="wb-toolrail__item"
                     disabled={disabled}
                     onPointerDown={keepCanvasFocus}
-                    onClick={() => activate(tool.type)}
+                    onClick={() => {
+                      // AI 绘图是宿主功能，不是画布工具：交给宿主打开提示词面板
+                      if (tool.type === "magicframe") {
+                        setMoreOpen(false);
+                        onOpenAiDraw?.();
+                        return;
+                      }
+                      // AI 图表同理：生成的是原生元素，不走库的图片工具
+                      if (tool.type === "ai-diagram") {
+                        setMoreOpen(false);
+                        onOpenAiDiagram?.();
+                        return;
+                      }
+                      activate(tool.type);
+                    }}
                   >
                     {ICONS[tool.type]}
                     <span>{tool.label}</span>

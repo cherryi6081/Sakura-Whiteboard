@@ -11,20 +11,36 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import sakuraMark from "../../assets/sakura-mark.png";
 import { CAT_LABEL } from "../catalog";
+import {
+  FONT_CATEGORY_LABEL,
+  FONTS,
+  filterFonts,
+  type FontItem,
+} from "../fonts/catalog";
+import {
+  MAX_INSTALLED_FONTS,
+  addInstalledFont,
+  loadInstalledFonts,
+  removeInstalledFont,
+  useInstalledFonts,
+} from "../fonts/installedFonts";
 import { downloadEmojiAsset } from "../emoji/assets";
 import { formatMB, listThemes, themeOfSlug } from "../emoji/themes";
 import { listCatalogThemes } from "../emoji/handbookCatalog";
 import { subscribeExtraThemes } from "../emoji/registry";
 import { useEmojiOriginal, useEmojiThumb } from "../emoji/useEmojiThumb";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
-import type { Template } from "../templates";
+import { TEMPLATES } from "../templates";
+import { COMPONENTS } from "../components";
 import { templateSvgDataUrl } from "../templates/files";
 import {
   buildPacks,
   countPacks,
   filterPacks,
   isBoardReturnPath,
+  isNewPack,
   type LibraryPack,
+  type PackItem,
   type PackScope,
   type PackSort,
 } from "./libraryPageModel";
@@ -45,9 +61,11 @@ import {
 } from "../publishedPacks";
 import "./libraryPage.css";
 
-type Props = { from: string | null };
+type Props = { from: string | null; initialScope?: "font" };
 type LoadState = "loading" | "ready" | "error";
 type ViewMode = "catalog" | "favorites" | "mine";
+/** 素材类型：主题包的三种分类 + 字体素材 */
+type Scope = PackScope | "font";
 
 const PAGE_SIZE = 45;
 
@@ -74,12 +92,35 @@ function userAddedThemes(themes: readonly EmojiTheme[]): EmojiTheme[] {
   return themes.filter(isLocalOwnedTheme);
 }
 
-const SCOPES: Array<{ id: PackScope; label: string }> = [
+const SCOPES: Array<{ id: Scope; label: string }> = [
   { id: "all", label: "全部类型" },
   { id: "emoji", label: "表情包" },
   { id: "sticker", label: "手账素材" },
   { id: "template", label: "工程模板" },
+  { id: "font", label: "字体素材" },
 ];
+
+/** 字体没有更新时间：目录顺序即默认顺序；另两种排序按样式数与体积 */
+function sortFonts(fonts: readonly FontItem[], sort: PackSort): FontItem[] {
+  const list = [...fonts];
+  if (sort === "items") {
+    return list.sort(
+      (a, b) =>
+        b.styles.length - a.styles.length ||
+        a.bytes - b.bytes ||
+        a.name.localeCompare(b.name, "zh-Hans-CN"),
+    );
+  }
+  if (sort === "size") {
+    return list.sort(
+      (a, b) =>
+        a.bytes - b.bytes ||
+        b.styles.length - a.styles.length ||
+        a.name.localeCompare(b.name, "zh-Hans-CN"),
+    );
+  }
+  return list;
+}
 
 const SORT_LABEL: Record<PackSort, string> = {
   updated: "最近更新",
@@ -87,7 +128,7 @@ const SORT_LABEL: Record<PackSort, string> = {
   size: "体积最小",
 };
 
-/** 缩略图底衬明暗：浅色棋盘 / 深色棋盘（只作用于单个包的预览格） */
+/** 缩略图底衬明暗：浅色 / 深色（只作用于单个包的预览格） */
 type ThumbBacking = "light" | "dark";
 
 const BACKING_KEY = "sakura:libpage-thumb-backing:v1";
@@ -175,19 +216,19 @@ function CoverAsset({ asset }: { asset: EmojiAsset }) {
 }
 
 function PackCover({ pack }: { pack: LibraryPack }) {
-  const templates = pack.coverTemplates;
+  const items = pack.coverItems;
   const assets = pack.coverAssets;
   return (
     <>
       {Array.from({ length: 4 }, (_, index) => {
         if (pack.kind === "template") {
-          if (!templates.length) {
+          if (!items.length) {
             return <span className="wb-libpage__cell" key={index}><span className="wb-libpage__ph" /></span>;
           }
           return (
             <span className="wb-libpage__cell" key={index}>
               <span className="wb-libpage__cellinner">
-                <img src={templateSvgDataUrl(templates[index % templates.length])} alt="" loading="lazy" />
+                <img src={templateSvgDataUrl(items[index % items.length])} alt="" loading="lazy" />
               </span>
             </span>
           );
@@ -241,6 +282,7 @@ function PackCard({
       >
         <span className="wb-libpage__packcover">
           <span className="wb-libpage__packtags">
+            {isNewPack(pack) ? <span className="wb-libpage__packnew">NEW</span> : null}
             <span className="wb-libpage__packbadge">{pack.kindLabel}</span>
             {pack.publishStatus ? (
               <span className={`wb-libpage__packstatus is-${pack.publishStatus}`}>
@@ -270,8 +312,8 @@ function PackCard({
         aria-label="切换这个包的缩略图底衬明暗"
         title={
           backing === "dark"
-            ? "缩略图底衬：深色棋盘（点击换浅色）"
-            : "缩略图底衬：浅色棋盘（点击换深色）"
+            ? "缩略图底衬：深色（点击换浅色）"
+            : "缩略图底衬：浅色（点击换深色）"
         }
         onClick={onToggleBacking}
       >
@@ -325,15 +367,217 @@ function PackCard({
   );
 }
 
-function TemplateTile({ template }: { template: Template }) {
+function FontCard({
+  font,
+  installed,
+  busy,
+  atCap,
+  onOpen,
+  onAdd,
+}: {
+  font: FontItem;
+  installed: boolean;
+  busy: boolean;
+  atCap: boolean;
+  onOpen: () => void;
+  onAdd: () => void;
+}) {
+  const blocked = !installed && atCap;
   return (
-    <article className="wb-libpage__template" title={template.name}>
+    <article className="wb-libpage__pack wb-libpage__pack--font">
+      <button
+        type="button"
+        className="wb-libpage__packopen"
+        aria-label={`查看「${font.name}」字体详情`}
+        onClick={onOpen}
+      >
+        <span className="wb-libpage__packcover wb-libpage__fontcover">
+          <span className="wb-libpage__packtags">
+            <span className="wb-libpage__packbadge">字体</span>
+          </span>
+          {font.preview ? (
+            // 只用构建期生成的预览图，避免 489 款字体全部下载字形文件
+            <img
+              className="wb-libpage__fontcoverimg"
+              src={font.preview}
+              alt=""
+              loading="lazy"
+              decoding="async"
+            />
+          ) : (
+            <span
+              className="wb-libpage__fontfallback"
+              style={{ fontFamily: `"${font.family}", var(--font-display)` }}
+            >
+              {font.sample ?? "Aa 樱 0123"}
+            </span>
+          )}
+        </span>
+        <span className="wb-libpage__packbody">
+          <span className="wb-libpage__packname">{font.name}</span>
+          <span className="wb-libpage__packauthor">
+            {FONT_CATEGORY_LABEL[font.category]}
+            {font.styles.length ? ` · ${font.styles.join(" / ")}` : ""}
+          </span>
+          <span className="wb-libpage__packmeta">
+            <span>{Math.max(1, font.styles.length)} 个样式</span>
+            <span>{font.formats} · {formatBytes(font.bytes)}</span>
+          </span>
+        </span>
+      </button>
+      <div className="wb-libpage__packfoot">
+        <span className="wb-libpage__packview">
+          查看字体 <IconArrowRight />
+        </span>
+        {installed ? (
+          <span className="wb-libpage__packstate">
+            <IconCheck />
+            已添加
+          </span>
+        ) : (
+          <button
+            type="button"
+            className="wb-libpage__packadd"
+            disabled={busy || blocked}
+            title={blocked ? `最多同时添加 ${MAX_INSTALLED_FONTS} 款字体，请先移除一些` : undefined}
+            onClick={onAdd}
+          >
+            {busy ? "添加中…" : blocked ? "已达上限" : "添加"}
+          </button>
+        )}
+      </div>
+    </article>
+  );
+}
+
+function FontDrawer({
+  font,
+  installed,
+  busy,
+  atCap,
+  onClose,
+  onToggle,
+}: {
+  font: FontItem;
+  installed: boolean;
+  busy: boolean;
+  atCap: boolean;
+  onClose: () => void;
+  onToggle: () => void;
+}) {
+  const closeRef = useRef<HTMLButtonElement | null>(null);
+  const blocked = !installed && atCap;
+
+  useEffect(() => {
+    closeRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => document.removeEventListener("keydown", onKeyDown);
+  }, [onClose]);
+
+  return (
+    <div className="wb-libpage__scrim" onClick={onClose}>
+      <aside
+        className="wb-libpage__drawer"
+        role="dialog"
+        aria-modal="true"
+        aria-label={`${font.name} 字体详情`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="wb-libpage__handle" aria-hidden="true" />
+        <div className="wb-libpage__drawerhead">
+          <b>字体素材</b>
+          <span className="crumb">{font.name}</span>
+          <button ref={closeRef} type="button" className="x" aria-label="关闭字体详情" onClick={onClose}>
+            <IconClose />
+          </button>
+        </div>
+
+        <div className="wb-libpage__stage wb-libpage__stage--font">
+          {font.preview ? (
+            <img src={font.preview} alt={`${font.name} 字样预览`} />
+          ) : (
+            <span
+              className="wb-libpage__fontfallback"
+              style={{ fontFamily: `"${font.family}", var(--font-display)` }}
+            >
+              {font.sample ?? "Aa 樱 0123"}
+            </span>
+          )}
+          <span className="wb-libpage__badge">{FONT_CATEGORY_LABEL[font.category]}</span>
+        </div>
+
+        <div className="wb-libpage__drawerbody">
+          <h3>{font.name}</h3>
+          <div className="wb-libpage__meta">
+            {font.family} · {font.formats} · {formatBytes(font.bytes)}
+          </div>
+          <div className="wb-libpage__tags">
+            <span>{FONT_CATEGORY_LABEL[font.category]}</span>
+            {font.styles.map((style) => (
+              <span key={style}>{style}</span>
+            ))}
+          </div>
+          <div className="wb-libpage__rows">
+            <div className="wb-libpage__row">
+              <span>分类</span>
+              <b>{FONT_CATEGORY_LABEL[font.category]}</b>
+            </div>
+            <div className="wb-libpage__row">
+              <span>样式</span>
+              <b>{font.styles.length ? font.styles.join(" / ") : "Regular"}</b>
+            </div>
+            <div className="wb-libpage__row">
+              <span>格式 / 体积</span>
+              <b>{font.formats} · {formatBytes(font.bytes)}</b>
+            </div>
+          </div>
+        </div>
+
+        <div className="wb-libpage__acts">
+          {installed ? (
+            <button
+              type="button"
+              className="wb-libpage__ghost"
+              disabled={busy}
+              onClick={onToggle}
+            >
+              {busy ? "移除中…" : "从账号移除"}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="wb-libpage__primary"
+              disabled={busy || blocked}
+              title={blocked ? `最多同时添加 ${MAX_INSTALLED_FONTS} 款字体，请先移除一些` : undefined}
+              onClick={onToggle}
+            >
+              {busy ? "添加中…" : blocked ? "已达上限" : "添加到账号"}
+            </button>
+          )}
+        </div>
+        <p className="wb-libpage__hint">
+          添加后可在画板文本里直接选用；账号最多同时添加 <b>{MAX_INSTALLED_FONTS}</b> 款字体。
+        </p>
+      </aside>
+    </div>
+  );
+}
+
+function TemplateTile({ item }: { item: PackItem }) {
+  return (
+    <article className="wb-libpage__template" title={item.name}>
       <span className="wb-libpage__templatecover">
-        <img src={templateSvgDataUrl(template)} alt={template.name} loading="lazy" />
+        <img src={templateSvgDataUrl(item)} alt={item.name} loading="lazy" />
       </span>
-      <span className="wb-libpage__templatename">{template.name}</span>
+      <span className="wb-libpage__templatename">{item.name}</span>
       <span className="wb-libpage__templatemeta">
-        {CAT_LABEL[template.cat]} · SVG
+        {item.kind === "template" ? "整图" : "元件"} · {CAT_LABEL[item.cat]} · SVG
       </span>
     </article>
   );
@@ -557,7 +801,7 @@ function StateBlock({
 
 /* ---------- 页面 ---------- */
 
-export function LibraryPage({ from }: Props) {
+export function LibraryPage({ from, initialScope }: Props) {
   const [status, setStatus] = useState<LoadState>("loading");
   const [baseThemes, setBaseThemes] = useState<{ catalog: EmojiTheme[]; imported: EmojiTheme[] }>({
     catalog: [],
@@ -568,15 +812,18 @@ export function LibraryPage({ from }: Props) {
 
   const [view, setView] = useState<ViewMode>("catalog");
   const [query, setQuery] = useState("");
-  const [scope, setScope] = useState<PackScope>("all");
+  const [scope, setScope] = useState<Scope>(initialScope ?? "all");
   const [sort, setSort] = useState<PackSort>("updated");
   const [sortOpen, setSortOpen] = useState(false);
   const [activePackId, setActivePackId] = useState<string | null>(null);
+  const [activeFontId, setActiveFontId] = useState<string | null>(null);
   const [visibleAssets, setVisibleAssets] = useState(PAGE_SIZE);
+  const [visibleCards, setVisibleCards] = useState(PAGE_SIZE);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [removeBusy, setRemoveBusy] = useState<string | null>(null);
   const [publishBusy, setPublishBusy] = useState<string | null>(null);
+  const [fontBusy, setFontBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   /** 每个包的缩略图底衬偏好（light 浅色棋盘 / dark 深色棋盘），localStorage 记住 */
   const [backingMap, setBackingMap] = useState<Record<string, ThumbBacking>>(readBackingMap);
@@ -593,11 +840,26 @@ export function LibraryPage({ from }: Props) {
   const installed = useInstalledCatalog();
   const installedSlugs = useMemo(() => new Set(installed.slugs), [installed.slugs]);
   const publishedState = usePublishedPacks();
+  const installedFonts = useInstalledFonts();
+  const installedFontSlugs = useMemo(
+    () => new Set(installedFonts.slugs),
+    [installedFonts.slugs],
+  );
+  const fontAtCap = installedFonts.slugs.length >= MAX_INSTALLED_FONTS;
 
   const sortRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const canInsert = isBoardReturnPath(from);
+
+  // 素材册可能开在独立窗口：窗口标题要和画板区分开，切回画板窗口时标题保持原样
+  useEffect(() => {
+    const prev = document.title;
+    document.title = "樱色素材册 · Sakura";
+    return () => {
+      document.title = prev;
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -624,13 +886,17 @@ export function LibraryPage({ from }: Props) {
   }, [reloadKey]);
 
   useEffect(() => subscribeExtraThemes(() => setReloadKey((value) => value + 1)), []);
-  // 账号/游客已添加的目录项与公开包：进页拉一次，登录态切换后刷新页面即可对齐
+  // 账号/游客已添加的目录项、公开包与字体：进页拉一次，登录态切换后刷新页面即可对齐
   useEffect(() => {
     void loadInstalledThemes();
     void loadMyPublishedPacks();
+    void loadInstalledFonts();
   }, []);
 
-  const catalogPacks = useMemo(() => buildPacks(baseThemes.catalog, []), [baseThemes.catalog]);
+  const catalogPacks = useMemo(
+    () => buildPacks(baseThemes.catalog, TEMPLATES, COMPONENTS),
+    [baseThemes.catalog],
+  );
   const importedPacks = useMemo(() => buildPacks(baseThemes.imported, []), [baseThemes.imported]);
 
   /** 服务端公开包 → 页面包；图片地址与作者、添加次数都以服务端返回为准 */
@@ -710,9 +976,34 @@ export function LibraryPage({ from }: Props) {
   const activePublishing = Boolean(activePack?.remoteId && publishBusy === activePack.remoteId) ||
     Boolean(activePack?.slug && publishBusy === activePack.slug);
 
-  const visiblePacks = useMemo(
-    () => filterPacks(viewPacks, scope, query, sort),
-    [viewPacks, scope, query, sort],
+  const visiblePacks = useMemo(() => {
+    if (scope === "font") return [];
+    const list = filterPacks(viewPacks, scope, query, sort);
+    if (view !== "catalog") return list;
+    // 新上架的包固定置顶，让用户在素材册首页先看到；同一组内保留当前排序
+    return [...list].sort((a, b) => Number(isNewPack(b)) - Number(isNewPack(a)));
+  }, [viewPacks, scope, query, sort, view]);
+
+  /** 只有素材册的「全部类型 / 字体素材」展示字体；收藏与我包仍是主题包 */
+  const visibleFonts = useMemo(() => {
+    if (view !== "catalog" || (scope !== "all" && scope !== "font")) return [];
+    return sortFonts(filterFonts(FONTS, "all", query), sort);
+  }, [view, scope, query, sort]);
+
+  const cards = useMemo<
+    Array<{ kind: "pack"; pack: LibraryPack } | { kind: "font"; font: FontItem }>
+  >(
+    () => [
+      ...visiblePacks.map((pack) => ({ kind: "pack" as const, pack })),
+      ...visibleFonts.map((font) => ({ kind: "font" as const, font })),
+    ],
+    [visiblePacks, visibleFonts],
+  );
+  const shownCards = useMemo(() => cards.slice(0, visibleCards), [cards, visibleCards]);
+
+  const activeFont = useMemo(
+    () => (activeFontId ? FONTS.find((font) => font.id === activeFontId) ?? null : null),
+    [activeFontId],
   );
 
   const selected = useMemo(() => {
@@ -744,8 +1035,16 @@ export function LibraryPage({ from }: Props) {
     mine: myPacks.length,
   };
 
+  /** 分类条计数：素材册的「全部类型」把字体也算进去 */
+  const scopeCount = (id: Scope): number => {
+    if (id === "font") return view === "catalog" ? FONTS.length : 0;
+    const packs = countPacks(viewPacks, id);
+    return id === "all" && view === "catalog" ? packs + FONTS.length : packs;
+  };
+
   useEffect(() => {
     setVisibleAssets(PAGE_SIZE);
+    setVisibleCards(PAGE_SIZE);
   }, [activePackId, query, scope, sort, view]);
 
   useEffect(() => {
@@ -799,11 +1098,25 @@ export function LibraryPage({ from }: Props) {
   }, [sortOpen]);
 
   const enterBoard = useCallback(() => {
+    // 从画板以独立窗口打开时，原画板仍在：返回直接把焦点还给原窗口并关掉本窗口，
+    // 不再在素材册窗口里重新加载一块板（避免开出重复画板）。
+    // 只认 opener 确实是画板的情况，避免误关用户自己打开的其他标签页。
+    try {
+      const opener = window.opener as Window | null;
+      if (opener && !opener.closed && /^\/board\//.test(opener.location.pathname)) {
+        opener.focus();
+        window.close();
+        return;
+      }
+    } catch {
+      // 跨源 opener / 浏览器不允许关闭：退回普通跳转
+    }
     window.location.assign(from || "/boards");
   }, [from]);
 
   const openPack = useCallback((pack: LibraryPack) => {
     setActivePackId(pack.id);
+    setActiveFontId(null);
     setSelectedId(null);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }, []);
@@ -850,6 +1163,28 @@ export function LibraryPage({ from }: Props) {
       setRemoveBusy(null);
     }
   }, []);
+
+  const toggleFont = useCallback(
+    async (font: FontItem) => {
+      if (fontBusy) return;
+      setFontBusy(font.id);
+      try {
+        if (installedFontSlugs.has(font.id)) {
+          await removeInstalledFont(font.id);
+          setNotice(`已从账号移除「${font.name}」`);
+        } else {
+          await addInstalledFont(font.id);
+          setNotice(`已添加「${font.name}」到账号，画板文本里可直接选用`);
+        }
+      } catch (err) {
+        console.warn("[library] 字体收藏操作失败", err);
+        setNotice(err instanceof Error ? err.message : "操作失败，请稍后再试");
+      } finally {
+        setFontBusy(null);
+      }
+    },
+    [fontBusy, installedFontSlugs],
+  );
 
   const publishPack = useCallback(async (pack: LibraryPack) => {
     const slug = pack.slug;
@@ -979,11 +1314,12 @@ export function LibraryPage({ from }: Props) {
       <img className="wb-libpage__blossom" src={sakuraMark} alt="" aria-hidden="true" draggable={false} />
       <div>
         <h1>樱色素材册</h1>
-        <p>把喜欢的主题收进这一册：本地导入的包可以公开到素材册，也能收藏别人分享的包。</p>
+        <p>把喜欢的主题与字体收进这一册：本地导入的包可以公开，字体添加到账号后可在画板文本里选用。</p>
       </div>
       <div className="wb-libpage__headstats">
         <span><b>{viewPacks.length}</b>主题包</span>
         <span><b>{totalEntries}</b>素材条目</span>
+        <span><b>{FONTS.length}</b>款字体</span>
         <span><b>{totalBytes ? totalSizeMB : "0"}</b>MB</span>
       </div>
     </div>
@@ -1000,7 +1336,10 @@ export function LibraryPage({ from }: Props) {
           className={`wb-libpage__view${view === item.id ? " is-on" : ""}`}
           onClick={() => {
             setView(item.id);
+            // 「我的收藏 / 我的包」不展示字体，离开素材册时把字体分类收回全部
+            if (item.id !== "catalog" && scope === "font") setScope("all");
             setActivePackId(null);
+            setActiveFontId(null);
             setSelectedId(null);
           }}
         >
@@ -1014,8 +1353,8 @@ export function LibraryPage({ from }: Props) {
   const filterBar = (
     <div className="wb-libpage__filterbar">
       <div className="wb-libpage__cats" role="tablist" aria-label="素材类型">
-        {SCOPES.map((item) => {
-          const n = countPacks(viewPacks, item.id);
+        {SCOPES.filter((item) => item.id !== "font" || view === "catalog").map((item) => {
+          const n = scopeCount(item.id);
           return (
             <button
               key={item.id}
@@ -1039,8 +1378,10 @@ export function LibraryPage({ from }: Props) {
           ref={searchRef}
           type="search"
           value={query}
-          placeholder="搜索包名、来源或标签…"
-          aria-label="搜索主题包、来源或标签"
+          placeholder={
+            scope === "font" ? "搜索字体名称、字重或分类…" : "搜索包名、字体、来源或标签…"
+          }
+          aria-label="搜索主题包、字体、来源或标签"
           onChange={(event) => setQuery(event.target.value)}
         />
         {query ? (
@@ -1090,7 +1431,11 @@ export function LibraryPage({ from }: Props) {
       </div>
 
       <span className="wb-libpage__result" aria-live="polite">
-        {visiblePacks.length} 个主题包
+        {scope === "font"
+          ? `${visibleFonts.length} 款字体`
+          : scope === "all" && view === "catalog"
+            ? `${visiblePacks.length} 个主题包 · ${visibleFonts.length} 款字体`
+            : `${visiblePacks.length} 个主题包`}
       </span>
     </div>
   );
@@ -1160,6 +1505,20 @@ export function LibraryPage({ from }: Props) {
                     </span>
                   ))}
                 </div>
+                <dl className="wb-libpage__legal">
+                  <div>
+                    <dt>许可</dt>
+                    <dd>{activePack.license}</dd>
+                  </div>
+                  <div>
+                    <dt>来源</dt>
+                    <dd>{activePack.source}</dd>
+                  </div>
+                  <div>
+                    <dt>归属</dt>
+                    <dd>{activePack.attribution}</dd>
+                  </div>
+                </dl>
                 <div className="wb-libpage__heroacts">
                   {activePack.origin === "import" ? (
                     activePack.publishStatus === "published" ? (
@@ -1260,10 +1619,10 @@ export function LibraryPage({ from }: Props) {
               </div>
 
               {activePack.kind === "template" ? (
-                activePack.templates.length ? (
+                activePack.items.length ? (
                   <div className="wb-libpage__templates">
-                    {activePack.templates.map((template) => (
-                      <TemplateTile key={`${template.cat}.${template.slug}`} template={template} />
+                    {activePack.items.map((item) => (
+                      <TemplateTile key={`${item.cat}.${item.kind}.${item.slug}`} item={item} />
                     ))}
                   </div>
                 ) : (
@@ -1341,8 +1700,8 @@ export function LibraryPage({ from }: Props) {
           <>
             {pageHead}
             {viewBar}
-            {/* 空册不渲染筛选条：搜索 / 分类 / 排序在没有包时都是死控件 */}
-            {viewPacks.length > 0 ? filterBar : null}
+            {/* 空册不渲染筛选条：搜索 / 分类 / 排序在没有素材时都是死控件 */}
+            {viewPacks.length > 0 || (view === "catalog" && FONTS.length > 0) ? filterBar : null}
 
             {status === "loading" ? <PackSkeleton /> : null}
 
@@ -1372,7 +1731,9 @@ export function LibraryPage({ from }: Props) {
               </div>
             ) : null}
 
-            {status === "ready" && viewPacks.length === 0 ? (
+            {status === "ready" &&
+            viewPacks.length === 0 &&
+            (view !== "catalog" || FONTS.length === 0) ? (
               <div className="wb-libpage__statewrap">
                 <StateBlock
                   icon={<IconImage />}
@@ -1393,16 +1754,24 @@ export function LibraryPage({ from }: Props) {
                     ? "从画板侧栏导入本地文件夹后，包会出现在这里，再一键公开到素材册。"
                     : view === "favorites"
                       ? "在「素材册」里点「添加」，包就会收进这里；取消后回到素材册重新添加即可。"
-                      : "应用自带的表情包、手账素材与工程模板都在画板侧栏，可以直接从侧栏取用。"}
+                      : "应用自带的表情包、手账素材、工程模板与字体都收在这一册，选个分类继续浏览。"}
                 </StateBlock>
               </div>
             ) : null}
 
-            {status === "ready" && viewPacks.length > 0 && visiblePacks.length === 0 ? (
+            {status === "ready" &&
+            cards.length === 0 &&
+            (viewPacks.length > 0 || (view === "catalog" && FONTS.length > 0)) ? (
               <div className="wb-libpage__statewrap">
                 <StateBlock
                   icon={<IconSearch />}
-                  title={query.trim() ? `没有找到「${query.trim()}」` : "当前分类没有匹配的包"}
+                  title={
+                    query.trim()
+                      ? `没有找到「${query.trim()}」`
+                      : scope === "font"
+                        ? "当前分类没有匹配的字体"
+                        : "当前分类没有匹配的包"
+                  }
                   actions={
                     <>
                       {query.trim() ? (
@@ -1422,12 +1791,12 @@ export function LibraryPage({ from }: Props) {
                     </>
                   }
                 >
-                  搜索与分类只筛包；换个包名、作者或标签，或回到全部类型继续浏览。
+                  搜索与分类只筛素材；换个包名、字体名、作者或标签，或回到全部类型继续浏览。
                 </StateBlock>
               </div>
             ) : null}
 
-            {status === "ready" && visiblePacks.length > 0 ? (
+            {status === "ready" && cards.length > 0 ? (
               <section className="wb-libpage__sec" aria-labelledby="wb-libpage-packs">
                 <div className="wb-libpage__sechead">
                   <h2 id="wb-libpage-packs">
@@ -1435,38 +1804,67 @@ export function LibraryPage({ from }: Props) {
                       ? "我的包"
                       : view === "favorites"
                         ? "我的收藏"
-                        : scope === "all"
-                          ? "主题包"
-                          : SCOPES.find((item) => item.id === scope)?.label}
+                        : scope === "font"
+                          ? "字体素材"
+                          : scope === "all"
+                            ? "主题包与字体"
+                            : SCOPES.find((item) => item.id === scope)?.label}
                   </h2>
-                  <span>{visiblePacks.length} 个包 · 按{SORT_LABEL[sort]}排序</span>
+                  <span>
+                    {scope === "font"
+                      ? `${visibleFonts.length} 款字体 · 按${SORT_LABEL[sort]}排序`
+                      : scope === "all" && view === "catalog"
+                        ? `${visiblePacks.length} 个主题包 · ${visibleFonts.length} 款字体 · 按${SORT_LABEL[sort]}排序`
+                        : `${visiblePacks.length} 个包 · 按${SORT_LABEL[sort]}排序`}
+                  </span>
                 </div>
                 <div className="wb-libpage__packs">
-                  {visiblePacks.map((pack) => (
-                    <PackCard
-                      key={pack.id}
-                      pack={pack}
-                      backing={backingOf(pack.id)}
-                      onToggleBacking={() => toggleBacking(pack.id)}
-                      installed={pack.slug ? installedSlugs.has(pack.slug) : true}
-                      adding={Boolean(pack.slug && busySlug === pack.slug)}
-                      onAdd={
-                        pack.origin === "catalog" || pack.origin === "published"
-                          ? () => void addPack(pack)
-                          : undefined
-                      }
-                      onRemove={view === "favorites" ? () => void removePack(pack) : undefined}
-                      removing={Boolean(pack.slug && removeBusy === pack.slug)}
-                      onPublish={view === "mine" ? () => void publishPack(pack) : undefined}
-                      onUnpublish={view === "mine" ? () => void unpublishPack(pack) : undefined}
-                      publishing={
-                        Boolean(pack.remoteId && publishBusy === pack.remoteId) ||
-                        Boolean(pack.slug && publishBusy === pack.slug)
-                      }
-                      onOpen={() => openPack(pack)}
-                    />
-                  ))}
+                  {shownCards.map((card) =>
+                    card.kind === "pack" ? (
+                      <PackCard
+                        key={card.pack.id}
+                        pack={card.pack}
+                        backing={backingOf(card.pack.id)}
+                        onToggleBacking={() => toggleBacking(card.pack.id)}
+                        installed={card.pack.slug ? installedSlugs.has(card.pack.slug) : true}
+                        adding={Boolean(card.pack.slug && busySlug === card.pack.slug)}
+                        onAdd={
+                          card.pack.origin === "catalog" || card.pack.origin === "published"
+                            ? () => void addPack(card.pack)
+                            : undefined
+                        }
+                        onRemove={view === "favorites" ? () => void removePack(card.pack) : undefined}
+                        removing={Boolean(card.pack.slug && removeBusy === card.pack.slug)}
+                        onPublish={view === "mine" ? () => void publishPack(card.pack) : undefined}
+                        onUnpublish={view === "mine" ? () => void unpublishPack(card.pack) : undefined}
+                        publishing={
+                          Boolean(card.pack.remoteId && publishBusy === card.pack.remoteId) ||
+                          Boolean(card.pack.slug && publishBusy === card.pack.slug)
+                        }
+                        onOpen={() => openPack(card.pack)}
+                      />
+                    ) : (
+                      <FontCard
+                        key={`font:${card.font.id}`}
+                        font={card.font}
+                        installed={installedFontSlugs.has(card.font.id)}
+                        busy={fontBusy === card.font.id}
+                        atCap={fontAtCap}
+                        onOpen={() => setActiveFontId(card.font.id)}
+                        onAdd={() => void toggleFont(card.font)}
+                      />
+                    ),
+                  )}
                 </div>
+                {cards.length > visibleCards ? (
+                  <button
+                    type="button"
+                    className="wb-libpage__load"
+                    onClick={() => setVisibleCards((count) => count + PAGE_SIZE)}
+                  >
+                    加载更多 · 还有 {cards.length - visibleCards} 项
+                  </button>
+                ) : null}
               </section>
             ) : null}
           </>
@@ -1482,6 +1880,17 @@ export function LibraryPage({ from }: Props) {
           onSelect={(id) => setSelectedId(id)}
           onDownload={() => void downloadAsset(selected)}
           onInsert={() => insertAsset(selected)}
+        />
+      ) : null}
+
+      {activeFont ? (
+        <FontDrawer
+          font={activeFont}
+          installed={installedFontSlugs.has(activeFont.id)}
+          busy={fontBusy === activeFont.id}
+          atCap={fontAtCap}
+          onClose={() => setActiveFontId(null)}
+          onToggle={() => void toggleFont(activeFont)}
         />
       ) : null}
 

@@ -19,6 +19,7 @@ export type BoardRoute =
   | { kind: "philosophy" }
   | { kind: "usage" }
   | { kind: "library"; from: string | null }
+  | { kind: "library-fonts"; from: string | null }
   | { kind: "library-downloads"; from: string | null }
   | { kind: "index" };
 
@@ -75,6 +76,11 @@ export function parseBoardRoute(pathname: string, search = ""): BoardRoute {
   if (/^\/library\/downloads\/?$/.test(pathname)) {
     const params = new URLSearchParams(search);
     return { kind: "library-downloads", from: sanitizeReturnTo(params.get("from")) };
+  }
+  // 字体素材页：与素材册同一套 from 白名单，返回时回到来源画板
+  if (/^\/library\/fonts\/?$/.test(pathname)) {
+    const params = new URLSearchParams(search);
+    return { kind: "library-fonts", from: sanitizeReturnTo(params.get("from")) };
   }
   // 素材库独立页：`from` 只接受站内白名单路径，回到来源画板
   if (/^\/library\/?$/.test(pathname)) {

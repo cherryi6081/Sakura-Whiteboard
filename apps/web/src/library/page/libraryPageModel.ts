@@ -6,12 +6,24 @@
 import { CAT_LABEL } from "../catalog";
 import { isHandbookCategorySlug } from "../emoji/categories";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
-import type { Template, TemplateCat } from "../templates";
+import type { Graphic, Template, TemplateCat } from "../templates";
+import type { Component } from "../components";
 import { templateBytes } from "../templates/files";
 
 export type PackKind = "emoji" | "sticker" | "template";
 export type PackScope = "all" | PackKind;
 export type PackSort = "updated" | "items" | "size";
+
+/** 模板块里的一个可插入条目：整图模板或元件 */
+export type PackItem = Graphic & { kind: "template" | "component" };
+
+/** 新上架标识的有效期：入库后 7 天内 */
+export const NEW_PACK_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** 是否为新上架包：用于卡片 NEW 角标与素材册置顶 */
+export function isNewPack(pack: LibraryPack, now = Date.now()): boolean {
+  return Boolean(pack.addedAt && now - pack.addedAt < NEW_PACK_WINDOW_MS);
+}
 
 export type LibraryPack = {
   id: string;
@@ -41,10 +53,15 @@ export type LibraryPack = {
   bytes: number;
   updatedAt: number;
   assets: EmojiAsset[];
-  templates: Template[];
+  /** 工程模板包内的整图 + 元件 */
+  items: PackItem[];
   /** 封面拼贴取前四张；不足时由渲染层循环补齐 */
   coverAssets: EmojiAsset[];
-  coverTemplates: Template[];
+  coverItems: PackItem[];
+  /** 授权、来源与归属声明 */
+  license: string;
+  source: string;
+  attribution: string;
 };
 
 const KIND_LABEL: Record<PackKind, string> = {
@@ -91,15 +108,22 @@ function themePack(theme: EmojiTheme): LibraryPack {
     bytes: theme.bytes,
     updatedAt: theme.addedAt ?? 0,
     assets: theme.assets,
-    templates: [],
+    items: [],
     coverAssets: theme.assets.slice(0, 4),
-    coverTemplates: [],
+    coverItems: [],
+    license: "素材授权以原图包作者声明为准",
+    source: authorOf(theme),
+    attribution: theme.source === "catalog" ? "Sakura 素材库收录" : "用户导入或站内下载",
   };
 }
 
-function templatePack(cat: TemplateCat, templates: Template[]): LibraryPack {
+function templatePack(cat: TemplateCat, templates: Template[], components: Component[]): LibraryPack {
   const name = CAT_LABEL[cat];
-  const bytes = templates.reduce((sum, template) => sum + templateBytes(template), 0);
+  const items: PackItem[] = [
+    ...templates.map((template) => ({ ...template, kind: "template" as const })),
+    ...components.map((component) => ({ ...component, kind: "component" as const })),
+  ];
+  const bytes = items.reduce((sum, item) => sum + templateBytes(item), 0);
   return {
     id: `template:${cat}`,
     kind: "template",
@@ -107,32 +131,42 @@ function templatePack(cat: TemplateCat, templates: Template[]): LibraryPack {
     origin: "template",
     name,
     author: "Sakura 模板库",
-    description: `${name}场景的工程模板，共 ${templates.length} 个。整包下载为 SVG 文件，每个模板一个文件，可直接放进文档或二次编辑。`,
-    tags: [name, "工程模板", `${templates.length} 个模板`],
+    description: `${name}场景的工程素材，共 ${items.length} 个条目（${templates.length} 张整图 + ${components.length} 个元件）。整包下载为 SVG 文件，每个条目一个文件，可直接放进文档或二次编辑。`,
+    tags: [name, "工程模板", `${templates.length} 张整图`, `${components.length} 个元件`],
     formats: "SVG",
     animated: false,
-    count: templates.length,
+    count: items.length,
     bytes,
     updatedAt: 0,
     assets: [],
-    templates,
+    items,
     coverAssets: [],
-    coverTemplates: templates.slice(0, 4),
+    coverItems: items.slice(0, 4),
+    license: "CC BY 4.0（Sakura 自绘线框）",
+    source: "Sakura 工程素材库 · 本地自绘",
+    attribution: "不含厂商商标、官方图标或标准符号库；按通用工程约定自绘，可自由编辑。",
   };
 }
 
-/** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包 */
+/** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包（模板 + 元件） */
 export function buildPacks(
   themes: readonly EmojiTheme[],
   templates: readonly Template[],
+  components: readonly Component[] = [],
 ): LibraryPack[] {
   const packs = themes.map(themePack);
   const cats: TemplateCat[] = [];
-  for (const template of templates) {
-    if (!cats.includes(template.cat)) cats.push(template.cat);
+  for (const item of [...templates, ...components]) {
+    if (!cats.includes(item.cat)) cats.push(item.cat);
   }
   for (const cat of cats) {
-    packs.push(templatePack(cat, templates.filter((template) => template.cat === cat)));
+    packs.push(
+      templatePack(
+        cat,
+        templates.filter((template) => template.cat === cat),
+        components.filter((component) => component.cat === cat),
+      ),
+    );
   }
   return packs;
 }
@@ -146,7 +180,7 @@ function themeText(pack: LibraryPack): string {
     pack.kindLabel,
     ...pack.assets.map((asset) => `${asset.name} ${asset.shortName} ${asset.tags.join(" ")}`),
     ...pack.assets.map((asset) => `${asset.format} ${pad(asset.seq)}`),
-    ...pack.templates.map((template) => `${template.name} ${template.slug} ${CAT_LABEL[template.cat]}`),
+    ...pack.items.map((item) => `${item.name} ${item.slug} ${CAT_LABEL[item.cat]}`),
   ]
     .filter(Boolean)
     .join("\n")

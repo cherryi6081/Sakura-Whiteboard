@@ -1,4 +1,4 @@
-import type { ElementOp } from '@whiteboard/shared';
+import type { ElementOp, SceneFontRef } from '@whiteboard/shared';
 
 /**
  * M2-C5 的 REST 客户：补拉（`GET /api/boards/:id/ops`）与整板快照。
@@ -28,6 +28,8 @@ export type SnapshotPayload = {
   boardId: string;
   seq: number;
   elements: Record<string, unknown>[];
+  /** 服务端记录的字体 id→slug；老服务端可能没有该字段 */
+  fonts?: SceneFontRef[];
 };
 
 export type ApiResult<T> = { ok: true; data: T } | { ok: false; status: number; code: string };

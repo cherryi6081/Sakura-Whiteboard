@@ -11,7 +11,9 @@
     "node": ">=20"
   },
   "scripts": {
+    "postinstall": "node scripts/patch-excalidraw-fonts.mjs",
     "dev": "node scripts/dev.mjs",
+    "dev:up": "node scripts/dev-up.mjs",
     "dev:server": "npm run dev -w @whiteboard/server",
     "dev:web": "npm run dev -w @whiteboard/web",
     "migrate": "npm run migrate -w @whiteboard/server",

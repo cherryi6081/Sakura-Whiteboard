@@ -12,6 +12,11 @@ import {
   type BoardMemberRole,
 } from '../../domain/boardMembers.js';
 import { requireOwner } from './shares.js';
+import {
+  notifyBoardInvite,
+  notifyBoardMemberRemoved,
+  notifyBoardRoleChanged,
+} from '../../domain/notifications.js';
 
 /**
  * 白板级成员管理（development §协作与实时）。
@@ -36,6 +41,16 @@ const handle =
 
 const roleSchema = z.enum(['editor', 'viewer']);
 const userIdSchema = z.string().uuid();
+
+async function actorNameOf(req: Request): Promise<string> {
+  const { userId } = identityOf(req);
+  if (!userId) return '协作者';
+  const { rows } = await pool.query<{ display_name: string }>(
+    'select display_name from users where id = $1',
+    [userId],
+  );
+  return rows[0]?.display_name?.trim() || '协作者';
+}
 
 const addMemberSchema = z.object({
   /** 只能邀请已注册用户；未注册时明确报 404，不创建"影子成员" */
@@ -133,7 +148,18 @@ boardMembersRouter.post(
     }
 
     const identity = identityOf(req);
+    const existing = await pool.query<{ role: BoardMemberRole }>(
+      'select role from board_members where board_id = $1 and user_id = $2',
+      [boardId, target.id],
+    );
     const result = await addBoardMember(boardId, target.id, role, identity.userId);
+    if (result === 'ok' && target.id !== identity.userId) {
+      const actorName = await actorNameOf(req);
+      void (existing.rows[0]
+        ? notifyBoardRoleChanged({ boardId, targetUserId: target.id, actorName, role })
+        : notifyBoardInvite({ boardId, targetUserId: target.id, actorName })
+      ).catch(() => undefined);
+    }
     res.status(result === 'unchanged' ? 200 : 201).json({ userId: target.id, role });
   }),
 );
@@ -149,6 +175,11 @@ boardMembersRouter.patch(
 
     const result = await setBoardMemberRole(boardId, userId, role);
     if (result === 'not_found') throw new AppError(404, 'NOT_FOUND', '该用户不是这块白板的协作者');
+    if (result === 'ok') {
+      void actorNameOf(req)
+        .then((actorName) => notifyBoardRoleChanged({ boardId, targetUserId: userId, actorName, role }))
+        .catch(() => undefined);
+    }
     res.json({ userId, role });
   }),
 );
@@ -163,6 +194,11 @@ boardMembersRouter.delete(
 
     const removed = await removeBoardMember(boardId, userId);
     if (!removed) throw new AppError(404, 'NOT_FOUND', '该用户不是这块白板的协作者');
+    if (identityOf(req).userId !== userId) {
+      void actorNameOf(req)
+        .then((actorName) => notifyBoardMemberRemoved({ boardId, targetUserId: userId, actorName }))
+        .catch(() => undefined);
+    }
     res.status(204).end();
   }),
 );

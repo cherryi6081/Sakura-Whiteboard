@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { assessPassword, PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '@whiteboard/shared';
 import { pool } from '../../infra/db.js';
 import { logger } from '../../infra/logger.js';
+import { config } from '../../config.js';
 import { hashPassword, verifyPassword } from '../../auth/password.js';
 import { clearSessionCookie, createSession, destroySession, bumpAuthEpoch } from '../../auth/session.js';
 import { identityOf, requireUser } from '../../auth/identity.js';
@@ -361,6 +362,30 @@ const GOOGLE_RUNTIME: OAuthRuntime = {
 };
 
 /**
+ * 本地开发常同时用 localhost 与 127.0.0.1 打开前端，但 cookie 按 host 隔离、回调地址却是
+ * 固定的（如 localhost:8080）。从 127.0.0.1 发起时，回调读不到 state cookie 会被判
+ * state_mismatch。配置了 WEB_APP_ORIGIN 时，把非规范的回环入口 302 到前端来源上的同一路由，
+ * 让 start 与 callback 落在同一个 host；非回环地址（局域网 / 生产域名）不做任何改写。
+ */
+function isLoopbackHostname(hostname: string): boolean {
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]';
+}
+
+function canonicalLoopbackStart(runtime: OAuthRuntime, req: Request, next: string): string | null {
+  if (!config.WEB_APP_ORIGIN) return null;
+  let appOrigin: URL;
+  try {
+    appOrigin = new URL(config.WEB_APP_ORIGIN);
+  } catch {
+    return null;
+  }
+  const requestHostname = (req.get('host') ?? '').replace(/:\d+$/, '');
+  if (!isLoopbackHostname(requestHostname) || !isLoopbackHostname(appOrigin.hostname)) return null;
+  if (requestHostname === appOrigin.hostname) return null;
+  return `${appOrigin.origin}/api/auth/${runtime.provider}/start?next=${encodeURIComponent(next)}`;
+}
+
+/**
  * 登录起点：生成一次性 state + PKCE，把 state 落到 Redis 与 HttpOnly cookie，然后 302 到第三方。
  * 未配置时同样 302 回登录页并带 `oauthError=not_configured&oauth=<provider>`，
  * 前端据此不展示入口，也避免直接访问时白屏。
@@ -372,6 +397,11 @@ function registerLoginStart(runtime: OAuthRuntime): void {
       const next = safeReturnTo(typeof req.query.next === 'string' ? req.query.next : null) ?? '/';
       if (!runtime.configured()) {
         res.redirect(302, runtime.loginErrorUrl(req, 'not_configured', next));
+        return;
+      }
+      const canonical = canonicalLoopbackStart(runtime, req, next);
+      if (canonical) {
+        res.redirect(302, canonical);
         return;
       }
       const state = createState();

@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { createBoard } from "./boardsApi";
 import { boardHref, currentListHref } from "../board/backTarget";
 import { activeOwnerOf, recordRecentBoard, type RecentOwner } from "./recentBoards";
+import { recordRecentTemplate } from "./recentTemplates";
+import { writeNewBoardSeed, type NewBoardChoice } from "./newBoardTemplates";
 
 /**
  * 「新建一块白板」的共用逻辑：调 `POST /api/boards` → 写入本机最近列表 → 整页跳到
@@ -86,7 +88,7 @@ export function useCreateBoard(options: UseCreateBoardOptions = {}) {
     [messageFor],
   );
 
-  const start = useCallback(async () => {
+  const start = useCallback(async (choice: NewBoardChoice = { kind: "blank" }) => {
     if (busyRef.current) return;
     setError(null);
 
@@ -112,9 +114,14 @@ export function useCreateBoard(options: UseCreateBoardOptions = {}) {
     setBusy(false);
 
     if (result.ok) {
-      // 游客侧不再累积"最近打开"：公共板恒指向同一 id，列表由服务端/常量决定
+      // 游客侧不再累积"最近打开"：公共板恒指向同一 id，列表由服务端/常量决定。
+      // 模板落图也只对登录用户生效：游客反复「新建」返回的是同一块草稿板，重复落图会叠加内容。
       if (effectiveOwner.kind === "user") {
         recordRecentBoard({ id: result.data.id, title: result.data.title }, effectiveOwner);
+        if (choice.kind !== "blank") {
+          writeNewBoardSeed(choice);
+          recordRecentTemplate(choice, effectiveOwner);
+        }
       }
       window.location.href = boardHref(result.data.id, currentListHref());
       return;

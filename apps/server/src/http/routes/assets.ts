@@ -11,7 +11,7 @@ import { clientIp } from '../middlewares/rateLimit.js';
 import { identityOf } from '../../auth/identity.js';
 import { boardIdSchema } from '../../domain/opPage.js';
 import { resolveBoardAccess } from '../../domain/access.js';
-import { detectImage } from '../../domain/imageFile.js';
+import { detectImage, type DetectedImage } from '../../domain/imageFile.js';
 import { assetRawPath, verifyAssetAccess, type AssetUrlVariant } from '../../domain/assetUrl.js';
 import { shareSessionOf } from '../../auth/shareSession.js';
 import { logShareAccess } from '../../domain/shareAudit.js';
@@ -70,6 +70,58 @@ async function loadAsset(assetId: string): Promise<(AssetRow & { status: string;
     [assetId],
   );
   return rows[0] ?? null;
+}
+
+/**
+ * 把一张已经过魔数校验的图片落成白板资产（普通上传与 AI 生图共用）。
+ * 同板同内容秒传；配额按板累计；写盘失败统一 503。
+ */
+export async function persistImageAsset(params: {
+  boardId: string;
+  uploaderId: string;
+  bytes: Buffer;
+  detected: DetectedImage;
+}): Promise<{ asset: ReturnType<typeof toAsset>; deduped: boolean }> {
+  const { boardId, uploaderId, bytes, detected } = params;
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+
+  // 同板同内容秒传：直接复用已有资产（不重复写盘、不重复占配额）
+  const { rows: duplicated } = await pool.query<AssetRow>(
+    `select ${ASSET_COLUMNS} from assets where board_id = $1 and sha256 = $2 and status = 'active' limit 1`,
+    [boardId, sha256],
+  );
+  if (duplicated[0]) return { asset: toAsset(duplicated[0]), deduped: true };
+
+  const { rows: usedRows } = await pool.query<{ used: string }>(
+    `select coalesce(sum(size_bytes), 0)::text as used from assets where board_id = $1 and status = 'active'`,
+    [boardId],
+  );
+  const used = Number(usedRows[0]?.used ?? 0);
+  if (used + bytes.length > LIMITS.assetBoardQuotaBytes) {
+    throw new AppError(
+      413,
+      'BOARD_QUOTA_EXCEEDED',
+      `本板图片总量上限 ${LIMITS.assetBoardQuotaBytes / 1024 / 1024}MB，已用 ${(used / 1024 / 1024).toFixed(1)}MB`,
+    );
+  }
+
+  const storageKey = `${boardId}/${sha256}`;
+  try {
+    await storage.put(storageKey, bytes);
+  } catch (err) {
+    const message = err instanceof StorageError ? '图片存储服务不可用，请稍后重试' : '图片存储写入失败';
+    throw new AppError(503, 'STORAGE_UNAVAILABLE', message);
+  }
+
+  const inserted = await pool.query<AssetRow>(
+    `insert into assets (board_id, uploader_id, uploader_guest_id, mime, size_bytes, width, height, storage_key, sha256)
+     values ($1, $2, null, $3, $4, $5, $6, $7, $8)
+     returning ${ASSET_COLUMNS}`,
+    [boardId, uploaderId, detected.mime, bytes.length, detected.width, detected.height, storageKey, sha256],
+  );
+  const row = inserted.rows[0];
+  if (!row) throw new AppError(500, 'INTERNAL', 'asset insert returned no row');
+  return { asset: toAsset(row), deduped: false };
 }
 
 const listQuerySchema = z.object({
@@ -134,49 +186,14 @@ assetsRouter.post(
       throw new AppError(415, 'UNSUPPORTED_MEDIA_TYPE', `Content-Type 声明 ${declared}，实际内容是 ${detected.mime}`);
     }
 
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const { asset, deduped } = await persistImageAsset({
+      boardId,
+      uploaderId: identity.userId,
+      bytes,
+      detected,
+    });
 
-    // 同板同内容秒传：直接复用已有资产（不重复写盘、不重复占配额）
-    const { rows: duplicated } = await pool.query<AssetRow>(
-      `select ${ASSET_COLUMNS} from assets where board_id = $1 and sha256 = $2 and status = 'active' limit 1`,
-      [boardId, sha256],
-    );
-    if (duplicated[0]) {
-      res.status(200).json({ asset: toAsset(duplicated[0]), deduped: true });
-      return;
-    }
-
-    const { rows: usedRows } = await pool.query<{ used: string }>(
-      `select coalesce(sum(size_bytes), 0)::text as used from assets where board_id = $1 and status = 'active'`,
-      [boardId],
-    );
-    const used = Number(usedRows[0]?.used ?? 0);
-    if (used + bytes.length > LIMITS.assetBoardQuotaBytes) {
-      throw new AppError(
-        413,
-        'BOARD_QUOTA_EXCEEDED',
-        `本板图片总量上限 ${LIMITS.assetBoardQuotaBytes / 1024 / 1024}MB，已用 ${(used / 1024 / 1024).toFixed(1)}MB`,
-      );
-    }
-
-    const storageKey = `${boardId}/${sha256}`;
-    try {
-      await storage.put(storageKey, bytes);
-    } catch (err) {
-      const message = err instanceof StorageError ? '图片存储服务不可用，请稍后重试' : '图片存储写入失败';
-      throw new AppError(503, 'STORAGE_UNAVAILABLE', message);
-    }
-
-    const inserted = await pool.query<AssetRow>(
-      `insert into assets (board_id, uploader_id, uploader_guest_id, mime, size_bytes, width, height, storage_key, sha256)
-       values ($1, $2, null, $3, $4, $5, $6, $7, $8)
-       returning ${ASSET_COLUMNS}`,
-      [boardId, identity.userId, detected.mime, bytes.length, detected.width, detected.height, storageKey, sha256],
-    );
-    const row = inserted.rows[0];
-    if (!row) throw new AppError(500, 'INTERNAL', 'asset insert returned no row');
-
-    res.status(201).json({ asset: toAsset(row), deduped: false });
+    res.status(deduped ? 200 : 201).json({ asset, deduped });
   }),
 );
 

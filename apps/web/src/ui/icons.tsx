@@ -4,8 +4,25 @@ type IconProps = { className?: string; size?: number };
 
 const base = (size: number) => ({ width: size, height: size, viewBox: "0 0 24 24", "aria-hidden": true });
 
-export function IconBack({ size = 18 }: IconProps) {
+export function IconBell({ size = 16 }: IconProps) {
   return (
+    <svg {...base(size)} className="wb-icon" style={{ width: size, height: size }}>
+      <path d="M6 9a6 6 0 0 1 12 0c0 4 1.5 5.5 1.5 5.5h-15S6 13 6 9z" />
+      <path d="M10 18a2 2 0 0 0 4 0" />
+    </svg>
+  );
+}
+
+export function IconComment({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} className="wb-icon" style={{ width: size, height: size }}>
+      <path d="M4 5.5h16v11H9l-4 3.5v-3.5H4z" />
+      <path d="M8 10h8M8 13h5" />
+    </svg>
+  );
+}
+
+export function IconBack({ size = 18 }: IconProps) {  return (
     <svg {...base(size)} className="wb-icon" style={{ width: size, height: size }}>
       <path d="M15 5l-7 7 7 7" />
     </svg>
@@ -224,6 +241,16 @@ export function IconRestore({ size = 16 }: IconProps) {
     <svg {...base(size)} className="wb-icon" style={{ width: size, height: size }}>
       <path d="M4 12a8 8 0 1 0 2.6-5.9" />
       <path d="M4 4v5h5" />
+    </svg>
+  );
+}
+
+export function IconHistory({ size = 16 }: IconProps) {
+  return (
+    <svg {...base(size)} className="wb-icon" style={{ width: size, height: size }}>
+      <path d="M3.5 12a8.5 8.5 0 1 0 2.7-6.2" />
+      <path d="M3.5 4.5v4.7h4.7" />
+      <path d="M12 7.5V12l3 1.8" />
     </svg>
   );
 }

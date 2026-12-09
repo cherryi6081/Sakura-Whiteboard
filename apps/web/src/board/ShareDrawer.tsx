@@ -25,7 +25,7 @@ const EXPIRY_OPTIONS = [
 
 type ShareExpiry = (typeof EXPIRY_OPTIONS)[number]["value"];
 
-type ShareCapability = "view" | "edit" | "copy" | "export" | "download";
+type ShareCapability = "view" | "edit" | "copy" | "export" | "download" | "comment";
 
 type ShareAudit = {
   denied24h: number;
@@ -87,6 +87,7 @@ export function ShareDrawer({
   const [permission, setPermission] = useState<"read" | "edit">("read");
   const [expiry, setExpiry] = useState<ShareExpiry>("7");
   /** 只读链接的能力位：默认全部关闭（view 恒有），避免“看一眼”变成“整板搬走”。 */
+  const [allowComment, setAllowComment] = useState(true);
   const [allowCopy, setAllowCopy] = useState(false);
   const [allowExport, setAllowExport] = useState(false);
   const [allowDownload, setAllowDownload] = useState(false);
@@ -154,6 +155,7 @@ export function ShareDrawer({
       permission === "read"
         ? [
             "view",
+            ...(allowComment ? ["comment"] : []),
             ...(allowCopy ? ["copy"] : []),
             ...(allowExport ? ["export"] : []),
             ...(allowDownload ? ["download"] : []),
@@ -311,6 +313,10 @@ export function ShareDrawer({
               <div className="wb-field">
                 <span className="wb-field__label">只读链接的额外能力</span>
                 <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                  <input type="checkbox" checked={allowComment} onChange={(e) => setAllowComment(e.target.checked)} />
+                  允许查看评论并回复（默认开启）
+                </label>
+                <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
                   <input type="checkbox" checked={allowCopy} onChange={(e) => setAllowCopy(e.target.checked)} />
                   允许复制为副本
                 </label>
@@ -322,7 +328,7 @@ export function ShareDrawer({
                   <input type="checkbox" checked={allowDownload} onChange={(e) => setAllowDownload(e.target.checked)} />
                   允许下载原图
                 </label>
-                <span className="wb-caption">默认全部关闭：只能看画布，图片走短时预览地址。</span>
+                <span className="wb-caption">评论默认开启；复制 / 导出 / 下载原图默认关闭，只能看画布，图片走短时预览地址。</span>
               </div>
             ) : null}
 

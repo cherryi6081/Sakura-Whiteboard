@@ -6,6 +6,7 @@ import {
   createBoardSocket,
   type AckPayload,
   type ApplyPayload,
+  type BoardResetPayload,
   type BoardSocket,
   type ConnectionStatus,
   type CursorFramePayload,
@@ -13,6 +14,12 @@ import {
   type JoinedPayload,
   type MemberRemovedPayload,
   type MemberRolePayload,
+  type PresentationEndPayload,
+  type PresentationFramePayload,
+  type PresentationLaserPayload,
+  type PresentationStartPayload,
+  type PresentationViewport,
+  type PresentationViewportPayload,
   type PresenceStatePayload,
   type RejectedPayload,
 } from "./socketClient";
@@ -57,6 +64,22 @@ export type RemoteCursor = {
   at: number;
 };
 
+/** 演示状态：板级单例，`isPresenter` 由服务端下发的连接 id 与自己的连接 id 比对得出。 */
+export type PresentationSnapshot = {
+  boardId: string;
+  presenterConnectionId: string;
+  presenterIdentity: string;
+  presenterDisplayName: string;
+  frameIds: string[];
+  index: number;
+  frameId: string | null;
+  startedAt: number;
+  viewport: PresentationViewport | null;
+  viewportAt: number;
+  laser: { x: number; y: number; active: boolean; color: string; at: number } | null;
+  isPresenter: boolean;
+};
+
 export type CollabSnapshot = {
   boardId: string;
   clientId: string;
@@ -94,6 +117,8 @@ export type CollabSnapshot = {
   presence: PresenceStatePayload | null;
   /** M3：按连接渲染的远端光标 */
   cursors: RemoteCursor[];
+  /** 演示：进行中的 Frame 播放 / 跟随状态；没有演示时为 null */
+  presentation: PresentationSnapshot | null;
   /** 被所有者移出：服务端已断开，停止重连并提示，不再假装"离线" */
   memberRemoved: boolean;
   /** 移出来源，用于区分「移出白板」与「移出空间」的提示 */
@@ -170,6 +195,7 @@ export function createBoardCollab(options: {
     lastPullResync: false,
     presence: null,
     cursors: [],
+    presentation: null,
     memberRemoved: false,
     memberRemovedScope: null,
   };
@@ -187,6 +213,9 @@ export function createBoardCollab(options: {
   let socket: BoardSocket | null = null;
   let stopped = false;
   let lastCursorAt = 0;
+  /** 演示视口 / 激光上行节流：与光标同一量级，避免高频 pointermove 打满通道 */
+  let lastPresentationViewportAt = 0;
+  let lastPresentationLaserAt = 0;
   /** 本连接的 socket.id：合帧后光标会广播给整个房间，渲染时过滤掉自己 */
   let selfConnectionId: string | null = null;
 
@@ -196,6 +225,9 @@ export function createBoardCollab(options: {
       staleIds: [...state.staleIds],
       rejected: [...state.rejected],
       cursors: [...state.cursors],
+      presentation: state.presentation
+        ? { ...state.presentation, frameIds: [...state.presentation.frameIds] }
+        : null,
       presence: state.presence
         ? {
             ...state.presence,
@@ -512,6 +544,8 @@ export function createBoardCollab(options: {
     state.serverSeq = payload.seq;
     state.viewOnly = payload.self.viewOnly ?? payload.self.role === "viewer";
     state.synced = false;
+    // 重连 / 换板后先清空旧演示：服务端会在 joined 之后立即补发当前演示（如果有）
+    state.presentation = null;
     emit();
     void afterJoin(payload.seq);
   };
@@ -599,6 +633,19 @@ export function createBoardCollab(options: {
     emit();
   };
 
+  /**
+   * 整板回滚：服务端已把元素表改成目标版本，并广播了新的 seq。
+   * 回滚是权威状态，本地未确认队列必须丢弃，否则重连补发会把回滚前的内容又写回去；
+   * 然后按新水位从 `/snapshot` 整板重载，不逐条回放 op。
+   */
+  const handleBoardReset = (payload: BoardResetPayload) => {
+    if (payload.boardId !== state.boardId) return;
+    void safe(() => cache.clearQueue(state.boardId), undefined).then(refreshQueuedOps);
+    state.serverSeq = Math.max(state.serverSeq ?? 0, payload.seq);
+    void reloadFromSnapshot(payload.seq);
+    emit();
+  };
+
   /** 服务端已合帧：一帧最多 30 次，按 connectionId 合并一次，避免逐条 map/find 的 O(C²) 分配 */
   const handleCursorFrame = (payload: CursorFramePayload) => {
     if (payload.boardId !== state.boardId || payload.cursors.length === 0) return;
@@ -629,12 +676,76 @@ export function createBoardCollab(options: {
     socket?.sendCursor(x, y);
   };
 
+  /** 演示状态：服务端下发后本地只做展示，不参与权限判定。 */
+  const handlePresentationStart = (payload: PresentationStartPayload) => {
+    if (payload.boardId !== state.boardId) return;
+    state.presentation = {
+      boardId: payload.boardId,
+      presenterConnectionId: payload.presenterConnectionId,
+      presenterIdentity: payload.presenterIdentity,
+      presenterDisplayName: payload.presenterDisplayName,
+      frameIds: [...payload.frameIds],
+      index: payload.index,
+      frameId: payload.frameId,
+      startedAt: payload.startedAt,
+      viewport: payload.viewport ?? null,
+      viewportAt: payload.at,
+      laser: null,
+      isPresenter: payload.presenterConnectionId === selfConnectionId,
+    };
+    emit();
+  };
+
+  const handlePresentationFrame = (payload: PresentationFramePayload) => {
+    if (payload.boardId !== state.boardId || !state.presentation) return;
+    state.presentation = {
+      ...state.presentation,
+      index: payload.index,
+      frameId: payload.frameId,
+    };
+    emit();
+  };
+
+  const handlePresentationViewport = (payload: PresentationViewportPayload) => {
+    if (payload.boardId !== state.boardId || !state.presentation) return;
+    state.presentation = {
+      ...state.presentation,
+      viewport: payload.viewport,
+      viewportAt: payload.at,
+    };
+    emit();
+  };
+
+  const handlePresentationLaser = (payload: PresentationLaserPayload) => {
+    if (payload.boardId !== state.boardId || !state.presentation) return;
+    state.presentation = {
+      ...state.presentation,
+      laser: {
+        x: payload.x,
+        y: payload.y,
+        active: payload.active,
+        color: payload.color,
+        at: payload.at,
+      },
+    };
+    emit();
+  };
+
+  const handlePresentationEnd = (payload: PresentationEndPayload) => {
+    if (payload.boardId !== state.boardId || !state.presentation) return;
+    state.presentation = null;
+    emit();
+  };
+
   return {
     snapshot: (): CollabSnapshot => ({
       ...state,
       staleIds: [...state.staleIds],
       rejected: [...state.rejected],
       cursors: [...state.cursors],
+      presentation: state.presentation
+        ? { ...state.presentation, frameIds: [...state.presentation.frameIds] }
+        : null,
       presence: state.presence
         ? {
             ...state.presence,
@@ -648,6 +759,30 @@ export function createBoardCollab(options: {
     }),
     submit,
     sendCursor,
+    startPresentation(frameIds: string[]) {
+      socket?.startPresentation(frameIds);
+    },
+    endPresentation() {
+      socket?.endPresentation();
+    },
+    gotoPresentationFrame(index: number, frameId: string | null) {
+      socket?.gotoPresentationFrame(index, frameId);
+    },
+    /** 演示视口上行：约 20Hz，与光标节流同一量级 */
+    sendPresentationViewport(viewport: PresentationViewport) {
+      const nowMs = Date.now();
+      if (nowMs - lastPresentationViewportAt < 50) return;
+      lastPresentationViewportAt = nowMs;
+      socket?.sendPresentationViewport(viewport);
+    },
+    /** 激光点上行：移动约 20Hz；关闭帧不节流，保证松开即消失 */
+    sendPresentationLaser(x: number, y: number, active: boolean) {
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      const nowMs = Date.now();
+      if (active && nowMs - lastPresentationLaserAt < 50) return;
+      lastPresentationLaserAt = nowMs;
+      socket?.sendPresentationLaser(x, y, active);
+    },
     /** 画布 API 就绪后调用，回放此前因无画布而积压的远端 op / 快照。 */
     notifyCanvasReady: () => {
       const bridge = options.getBridge();
@@ -688,6 +823,7 @@ export function createBoardCollab(options: {
             if (status === "disconnected") {
               state.joined = false;
               state.synced = false;
+              state.presentation = null;
             }
             emit();
           },
@@ -713,6 +849,12 @@ export function createBoardCollab(options: {
           onCursorFrame: handleCursorFrame,
           onMemberRole: handleMemberRole,
           onMemberRemoved: handleMemberRemoved,
+          onBoardReset: handleBoardReset,
+          onPresentationStart: handlePresentationStart,
+          onPresentationFrame: handlePresentationFrame,
+          onPresentationViewport: handlePresentationViewport,
+          onPresentationLaser: handlePresentationLaser,
+          onPresentationEnd: handlePresentationEnd,
         },
       });
       void refreshQueuedOps();

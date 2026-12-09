@@ -4,6 +4,8 @@ export * from './password.js';
 export * from './spaces.js';
 export * from './capacity.js';
 export * from './libraryCatalog.js';
+export * from './libraryFonts.js';
+export * from './aiDiagram.js';
 
 export const BOARD_ROLES = ['owner', 'editor', 'viewer'] as const;
 export type BoardRole = (typeof BOARD_ROLES)[number];
@@ -19,17 +21,19 @@ export type SharePermission = (typeof SHARE_PERMISSIONS)[number];
  * - `copy`：把整板复制到自己的空间
  * - `export`：服务端 PDF 导出
  * - `download`：取图片原图（无此位时只能拿预览态签名）
+ * - `comment`：查看 / 发表评论与回复（只读链接默认具备，不再只能「只看」）
  */
-export const SHARE_CAPABILITIES = ['view', 'edit', 'copy', 'export', 'download'] as const;
+export const SHARE_CAPABILITIES = ['view', 'edit', 'copy', 'export', 'download', 'comment'] as const;
 export type ShareCapability = (typeof SHARE_CAPABILITIES)[number];
 
-export const DEFAULT_READ_CAPABILITIES: readonly ShareCapability[] = ['view'];
+export const DEFAULT_READ_CAPABILITIES: readonly ShareCapability[] = ['view', 'comment'];
 export const DEFAULT_EDIT_CAPABILITIES: readonly ShareCapability[] = [
   'view',
   'edit',
   'copy',
   'export',
   'download',
+  'comment',
 ];
 /** 登录成员 / 所有者：不受分享能力位约束。 */
 export const ALL_CAPABILITIES: readonly ShareCapability[] = DEFAULT_EDIT_CAPABILITIES;
@@ -37,11 +41,52 @@ export const ALL_CAPABILITIES: readonly ShareCapability[] = DEFAULT_EDIT_CAPABIL
 export const OP_KINDS = ['upsert', 'delete', 'zindex'] as const;
 export type OpKind = (typeof OP_KINDS)[number];
 
+/* ------------------------------------------------------------------------------------
+ * 评论 / 批注 + 通知中心
+ * ------------------------------------------------------------------------------------ */
+
+export const COMMENT_ANCHOR_TYPES = ['element', 'point'] as const;
+export type CommentAnchorType = (typeof COMMENT_ANCHOR_TYPES)[number];
+
+export const COMMENT_BODY_MAX = 2000;
+
+export const NOTIFICATION_KINDS = [
+  'comment',
+  'reply',
+  'mention',
+  'board_invite',
+  'space_invite',
+  'edit_request',
+  'permission_change',
+] as const;
+export type NotificationKind = (typeof NOTIFICATION_KINDS)[number];
+
+export const NOTIFICATION_KIND_LABEL: Record<NotificationKind, string> = {
+  comment: '新评论',
+  reply: '新回复',
+  mention: '有人 @ 我',
+  board_invite: '白板邀请',
+  space_invite: '空间邀请',
+  edit_request: '编辑申请',
+  permission_change: '权限变更',
+};
+
 /**
- * 与 `0004_assets.sql` 中 `elements.type` 的 check 约束保持一致。
- * `image` 是 v1.1 图片元素，元素本身只存 `fileId`（= assets.id），不存 base64。
+ * 与 `0026_presentation_frames.sql` 中 `elements.type` 的 check 约束保持一致。
+ * `image` 是 v1.1 图片元素，元素本身只存 `fileId`（= assets.id），不存 base64；
+ * `frame` 是演示模式的画框元素（0026 起落库），子元素仍使用各自类型 + `frameId`。
  */
-export const ELEMENT_TYPES = ['rectangle', 'ellipse', 'diamond', 'arrow', 'text', 'freedraw', 'note', 'image'] as const;
+export const ELEMENT_TYPES = [
+  'rectangle',
+  'ellipse',
+  'diamond',
+  'arrow',
+  'text',
+  'freedraw',
+  'note',
+  'image',
+  'frame',
+] as const;
 
 export const LIMITS = {
   /** 单条 op 载荷上限（字节） */

@@ -14,6 +14,8 @@ import {
 } from '../../domain/editRequests.js';
 import { requireOwner } from './shares.js';
 import { shareSessionOf } from '../../auth/shareSession.js';
+import { notifyEditRequestDecided, notifyEditRequestSubmitted } from '../../domain/notifications.js';
+import { pool } from '../../infra/db.js';
 
 /**
  * 申请编辑权限 REST。
@@ -60,6 +62,14 @@ function requireUser(req: Request): string {
   return userId;
 }
 
+async function displayNameOf(userId: string): Promise<string> {
+  const { rows } = await pool.query<{ display_name: string }>(
+    'select display_name from users where id = $1',
+    [userId],
+  );
+  return rows[0]?.display_name?.trim() || '用户';
+}
+
 /** `POST /api/boards/:id/edit-requests` —— 只读访客申请可写权限。 */
 editRequestsRouter.post(
   '/boards/:id/edit-requests',
@@ -87,6 +97,12 @@ editRequestsRouter.post(
     }
 
     const { request, inserted } = await submitEditRequest(boardId, userId, note);
+    const ownerId = access.board.owner_id;
+    if (ownerId && ownerId !== userId) {
+      void displayNameOf(userId)
+        .then((name) => notifyEditRequestSubmitted({ boardId, ownerUserId: ownerId, requesterName: name, note }))
+        .catch(() => undefined);
+    }
     res.status(inserted ? 201 : 200).json({ request });
   }),
 );
@@ -139,6 +155,17 @@ editRequestsRouter.patch(
         '申请人是空间只读成员，请在空间设置里调整其角色',
       );
     }
+
+    void displayNameOf(approverId)
+      .then((name) =>
+        notifyEditRequestDecided({
+          boardId,
+          requesterUserId: result.request.requesterId,
+          actorName: name,
+          approved: result.request.status === 'approved',
+        }),
+      )
+      .catch(() => undefined);
 
     res.json({ request: result.request, granted: result.granted });
   }),

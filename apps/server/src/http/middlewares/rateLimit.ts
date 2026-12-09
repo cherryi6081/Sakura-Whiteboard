@@ -109,6 +109,66 @@ export const pdfExportIpRule = (ip: string): RateLimitRule => ({
 });
 
 /**
+ * 异步导出任务（按 Frame 分页 / 大板分块）：提交是重活，同样按身份 + IP 双闸门；
+ * 状态轮询与结果下载不计入，避免正常轮询被限流。
+ */
+export const EXPORT_JOB_IDENTITY_LIMIT = 10;
+export const EXPORT_JOB_IP_LIMIT = 30;
+export const EXPORT_JOB_WINDOW_SECONDS = 60;
+
+export const exportJobIdentityRule = (identityKey: string): RateLimitRule => ({
+  key: `rl:export:job:identity:${identityKey}`,
+  limit: EXPORT_JOB_IDENTITY_LIMIT,
+  windowSeconds: EXPORT_JOB_WINDOW_SECONDS,
+});
+
+export const exportJobIpRule = (ip: string): RateLimitRule => ({
+  key: `rl:export:job:ip:${ip}`,
+  limit: EXPORT_JOB_IP_LIMIT,
+  windowSeconds: EXPORT_JOB_WINDOW_SECONDS,
+});
+
+/**
+ * AI 绘图（智谱 CogView）：按用户 + IP 双闸门，所有尝试都计数（含上游失败）。
+ * 免费模型也有并发/频率限制，这里挡住刷接口，避免把 Key 的额度打满。
+ */
+export const AI_IMAGE_USER_LIMIT = 10;
+export const AI_IMAGE_IP_LIMIT = 20;
+export const AI_IMAGE_WINDOW_SECONDS = 60 * 60;
+
+export const aiImageUserRule = (identityKey: string): RateLimitRule => ({
+  key: `rl:ai:image:identity:${identityKey}`,
+  limit: AI_IMAGE_USER_LIMIT,
+  windowSeconds: AI_IMAGE_WINDOW_SECONDS,
+});
+
+export const aiImageIpRule = (ip: string): RateLimitRule => ({
+  key: `rl:ai:image:ip:${ip}`,
+  limit: AI_IMAGE_IP_LIMIT,
+  windowSeconds: AI_IMAGE_WINDOW_SECONDS,
+});
+
+/**
+ * AI 可编辑图表（智谱 GLM）：与位图生成使用同一额度口径（10 次/小时/用户、20 次/小时/IP），
+ * 但键名独立，避免两种能力互相挤占；所有尝试都计数（含模型返回不合规的失败）。
+ */
+export const AI_DIAGRAM_USER_LIMIT = 10;
+export const AI_DIAGRAM_IP_LIMIT = 20;
+export const AI_DIAGRAM_WINDOW_SECONDS = 60 * 60;
+
+export const aiDiagramUserRule = (identityKey: string): RateLimitRule => ({
+  key: `rl:ai:diagram:identity:${identityKey}`,
+  limit: AI_DIAGRAM_USER_LIMIT,
+  windowSeconds: AI_DIAGRAM_WINDOW_SECONDS,
+});
+
+export const aiDiagramIpRule = (ip: string): RateLimitRule => ({
+  key: `rl:ai:diagram:ip:${ip}`,
+  limit: AI_DIAGRAM_IP_LIMIT,
+  windowSeconds: AI_DIAGRAM_WINDOW_SECONDS,
+});
+
+/**
  * 分享会话换取（M5-3）：按 IP 与按 token 哈希双闸门。
  * 密码错误单独用更长的窗口，避免“拿到链接后在线爆破密码”。
  */

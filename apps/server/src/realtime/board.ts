@@ -22,6 +22,15 @@ import { createPresenceFanout } from './presenceFanout.js';
 import { createPresenceStore, PRESENCE_HEARTBEAT_MS } from './presenceStore.js';
 import { createCursorFanout } from './cursorFanout.js';
 import { cursorColorOf } from './cursorPalette.js';
+import { createLaserFanout } from './laserFanout.js';
+import {
+  canPresent,
+  movePresentation,
+  sanitizeFrameIds,
+  sanitizeViewport,
+  type PresentationState,
+} from './presentation.js';
+import { createPresentationStore } from './presentationStore.js';
 import { bindBoardNamespace, kickLocalShareSockets, type ShareKickReason } from './boardBroadcast.js';
 import {
   MEMBER_ROLE_EVENT,
@@ -78,6 +87,26 @@ type SocketState = {
   userId: string | null;
   guestId: string | null;
 };
+
+/** 演示控制消息：只有可编辑成员能发，服务端逐条校验并扇出。 */
+const presentStartSchema = z.object({
+  frameIds: z.array(z.string().min(1).max(128)).min(1).max(200),
+});
+const presentGotoSchema = z.object({
+  index: z.number().int().nonnegative(),
+  frameId: z.string().min(1).max(128).nullable().optional(),
+});
+const presentViewportSchema = z.object({
+  zoom: z.number().finite(),
+  scrollX: z.number().finite(),
+  scrollY: z.number().finite(),
+});
+const presentLaserSchema = z.object({
+  x: z.number().finite().min(-1e7).max(1e7),
+  y: z.number().finite().min(-1e7).max(1e7),
+  active: z.boolean(),
+  t: z.number().finite().nonnegative().optional(),
+});
 
 const stateOf = (socket: { data: Record<string, unknown> }): SocketState | null =>
   (socket.data as Partial<SocketState>).boardId ? (socket.data as SocketState) : null;
@@ -179,6 +208,32 @@ export function attachRealtime(httpServer: HttpServer) {
   const cursorFanout = createCursorFanout((boardId, cursors) => {
     ns.to(roomOf(boardId)).emit('presence:cursor:frame', { boardId, cursors, at: Date.now() });
   });
+
+  /**
+   * 演示（Frame 播放 + 跟随视角 + 激光同步）。
+   * 状态按板单例保存在本实例，并异步写 Redis 供其它实例的新加入者恢复；
+   * 激光点复用光标合帧思路（固定窗口内只保留最新位置），避免 pointermove 刷屏。
+   */
+  const presentations = new Map<string, PresentationState>();
+  const presentationStore = createPresentationStore();
+  const laserFanout = createLaserFanout((boardId, entry) => {
+    ns.to(roomOf(boardId)).emit('present:laser:frame', {
+      boardId,
+      connectionId: entry.connectionId,
+      x: entry.x,
+      y: entry.y,
+      active: entry.active,
+      color: entry.color,
+      at: Date.now(),
+    });
+  });
+  const endPresentation = (boardId: string, reason: string): void => {
+    if (!presentations.has(boardId)) return;
+    presentations.delete(boardId);
+    void presentationStore.clear(boardId);
+    laserFanout.clear(boardId);
+    ns.to(roomOf(boardId)).emit('present:end', { boardId, reason, at: Date.now() });
+  };
   /**
    * join 闸门：按 socket 5 次/分钟、按 IP 20 次/分钟。跨连接共享（IP 维度），
    * 因此在 namespace 级别创建；op 桶按连接，在 connection 回调里各自持有。
@@ -205,6 +260,10 @@ export function attachRealtime(httpServer: HttpServer) {
     }
     presence.setRole(boardId, identity, role);
     void presenceStore.updateRole(boardId, identity, role);
+    // 演示者被降为只读：立即结束演示，避免继续向观众广播越权内容
+    if (role === 'viewer' && presentations.get(boardId)?.presenterIdentity === identity) {
+      endPresentation(boardId, 'role');
+    }
     touchPresence(boardId);
   };
   const memberEvents = createMemberNotifier({ ns, roomOf, applyLocalRole: applyLocalMemberRole });
@@ -361,6 +420,19 @@ export function attachRealtime(httpServer: HttpServer) {
         };
         socket.emit('joined', joined);
         ack?.({ ok: true, ...joined });
+        // 有新观众加入时补发当前演示状态：本实例直接用内存（演示者就在本实例），
+        // 其它实例回落到 Redis。**不要**把 Redis 结果写回本实例内存——
+        // 演示的权威状态只存在于演示者所在实例，写回会让「演示已结束」残留。
+        const localPresentation = presentations.get(boardId);
+        if (localPresentation) {
+          socket.emit('present:start', { ...localPresentation, at: Date.now() });
+        } else {
+          void presentationStore.load(boardId).then((remote) => {
+            if (!remote || !socket.connected) return;
+            // 跨实例恢复时视口可能已陈旧：置空让客户端按 frameId 重新拟合当前 Frame
+            socket.emit('present:start', { ...remote, viewport: null, at: Date.now() });
+          });
+        }
         // 名单走合帧：本次 join 只标脏，所有人（含自己）在 ≤100ms 的下一帧拿到最新全量名单，
         // 不再在 join 响应路径里做 O(N) 扇出
         touchPresence(boardId);
@@ -428,6 +500,7 @@ export function attachRealtime(httpServer: HttpServer) {
           clientId: state.clientId,
           userId: state.userId,
           guestId: state.guestId,
+          actorName: state.displayName,
           op,
         }),
       );
@@ -505,6 +578,119 @@ export function attachRealtime(httpServer: HttpServer) {
       });
     });
 
+    /**
+     * 演示控制：只有可编辑成员（owner / editor）能发起与推进；服务端重新校验角色，
+     * 不信任客户端自报。观众端只接收 `present:*` 下行事件。
+     */
+    socket.on('present:start', (payload: unknown, ack?: (res: { ok: boolean; code?: string }) => void) => {
+      const state = stateOf(socket);
+      if (!state) {
+        ack?.({ ok: false, code: 'NOT_JOINED' });
+        return;
+      }
+      if (!canPresent(state.role)) {
+        ack?.({ ok: false, code: 'NO_PERMISSION' });
+        return;
+      }
+      const parsed = presentStartSchema.safeParse(payload);
+      if (!parsed.success) {
+        ack?.({ ok: false, code: 'INVALID_INPUT' });
+        return;
+      }
+      const frameIds = sanitizeFrameIds(parsed.data.frameIds);
+      if (!frameIds) {
+        ack?.({ ok: false, code: 'INVALID_INPUT' });
+        return;
+      }
+      const presentation: PresentationState = {
+        boardId: state.boardId,
+        presenterConnectionId: socket.id,
+        presenterIdentity: state.identity,
+        presenterDisplayName: state.displayName,
+        frameIds,
+        index: 0,
+        frameId: frameIds[0] ?? null,
+        startedAt: Date.now(),
+        viewport: null,
+      };
+      presentations.set(state.boardId, presentation);
+      void presentationStore.save(presentation);
+      laserFanout.clear(state.boardId);
+      ns.to(roomOf(state.boardId)).emit('present:start', { ...presentation, at: Date.now() });
+      ack?.({ ok: true });
+      logger.info(
+        { instance: config.INSTANCE_ID, boardId: state.boardId, identity: state.identity, frames: frameIds.length },
+        'presentation started',
+      );
+    });
+
+    socket.on('present:goto', (payload: unknown) => {
+      const state = stateOf(socket);
+      if (!state) return;
+      const active = presentations.get(state.boardId);
+      if (!active || active.presenterConnectionId !== socket.id) return;
+      const parsed = presentGotoSchema.safeParse(payload);
+      if (!parsed.success) return;
+      const next = movePresentation(active, {
+        index: parsed.data.index,
+        frameId: parsed.data.frameId ?? null,
+      });
+      presentations.set(state.boardId, next);
+      void presentationStore.save(next);
+      ns.to(roomOf(state.boardId)).emit('present:frame', {
+        boardId: state.boardId,
+        index: next.index,
+        frameId: next.frameId,
+        at: Date.now(),
+      });
+    });
+
+    /** 演示者平移/缩放：更新状态并扇出，观众按「跟随」开关决定是否应用。 */
+    socket.on('present:viewport', (payload: unknown) => {
+      const state = stateOf(socket);
+      if (!state) return;
+      const active = presentations.get(state.boardId);
+      if (!active || active.presenterConnectionId !== socket.id) return;
+      const parsed = presentViewportSchema.safeParse(payload);
+      if (!parsed.success) return;
+      const viewport = sanitizeViewport(parsed.data);
+      if (!viewport) return;
+      const next = { ...active, viewport };
+      presentations.set(state.boardId, next);
+      ns.to(roomOf(state.boardId)).emit('present:viewport', {
+        boardId: state.boardId,
+        viewport,
+        at: Date.now(),
+      });
+    });
+
+    /** 激光笔：与光标同一套场景坐标；服务端合帧后扇出，松开时立即发出关闭帧。 */
+    socket.on('present:laser', (payload: unknown) => {
+      const state = stateOf(socket);
+      if (!state) return;
+      const active = presentations.get(state.boardId);
+      if (!active || active.presenterConnectionId !== socket.id) return;
+      const parsed = presentLaserSchema.safeParse(payload);
+      if (!parsed.success) return;
+      const conn = presence.connection(state.boardId, socket.id);
+      laserFanout.push(state.boardId, {
+        connectionId: socket.id,
+        x: parsed.data.x,
+        y: parsed.data.y,
+        active: parsed.data.active,
+        color: conn?.color ?? '#ff2d55',
+        ...(parsed.data.t === undefined ? {} : { t: parsed.data.t }),
+      });
+    });
+
+    socket.on('present:end', () => {
+      const state = stateOf(socket);
+      if (!state) return;
+      if (presentations.get(state.boardId)?.presenterConnectionId === socket.id) {
+        endPresentation(state.boardId, 'presenter');
+      }
+    });
+
     socket.on('disconnect', (reason) => {
       // 释放按 socket 的 join 窗口；IP 窗口按时间自然过期（不能随单条连接删除，否则重连即绕过）
       joinRate.drop(socket.id);
@@ -514,6 +700,9 @@ export function attachRealtime(httpServer: HttpServer) {
         // 跨实例：先删 Redis 记录，再更新本地注册表并触发下一帧名单
         void presenceStore.remove(state.boardId, socket.id);
         cursorFanout.drop(state.boardId, socket.id);
+        if (presentations.get(state.boardId)?.presenterConnectionId === socket.id) {
+          endPresentation(state.boardId, 'disconnect');
+        }
         const presenceState = presence.leave(state.boardId, socket.id);
         // 注册表已同步移除该连接，下一帧名单自然不再包含它（≤100ms），不留幽灵
         touchPresence(state.boardId);

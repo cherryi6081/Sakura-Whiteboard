@@ -16,6 +16,9 @@ apps/web/.spike/
 apps/server/.storage/
 *.storage/
 
+# 字体导入流水线的中间产物（分块与清单）；catalog.json 与预览图需要入库
+scripts/fonts/.out/
+
 # 本地验收产物：探针脚本、截图、对比图与日志，不进仓库
 .verify/
 .spike/
