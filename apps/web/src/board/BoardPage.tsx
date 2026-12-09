@@ -2,13 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, MouseEvent as ReactMouseEvent } from "react";
 import { sceneCoordsToViewportCoords, viewportCoordsToSceneCoords } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI, NormalizedZoomValue } from "@excalidraw/excalidraw/types";
-import { AI_DIAGRAM_KIND_LABEL, PUBLIC_BOARD_ID, type ElementOp } from "@whiteboard/shared";
+import { AI_DIAGRAM_KIND_LABEL, type ElementOp } from "@whiteboard/shared";
 import { BoardCanvas, type BoardCanvasHandle } from "../canvas/BoardCanvas";
 import { EditorToolRail } from "../canvas/EditorToolRail";
 import type { CollabSnapshot } from "../collab/BoardCollab";
 import { GuestBadge, SaveToAccountBanner } from "../auth/GuestBadge";
 import { ClaimDialog } from "../auth/ClaimDialog";
-import { PublicBoardSaveDialog } from "./PublicBoardSaveDialog";
 import { migrateGuestLocalData } from "../auth/claimLocalData";
 import {
   clearClaimIntentFromBoard,
@@ -16,13 +15,6 @@ import {
   markClaimIntentFromBoard,
   markClaimIntentPrompted,
 } from "../auth/claimIntent";
-import {
-  ensurePublicBoardOpen,
-  markPublicSaveAsked,
-  markPublicSaveLogin,
-  settlePublicSaveLogin,
-  shouldOfferPublicSave,
-} from "../auth/publicBoardSave";
 import {
   GUEST_OWNER,
   ownerTag,
@@ -1083,53 +1075,18 @@ export function BoardPage({ boardId }: { boardId: string }) {
     return () => window.removeEventListener(UI_PERIOD_EXPIRED_EVENT, onExpired);
   }, [notify]);
 
-  /**
-   * 公共临时板「本次打开」：每次重新进入都换一个 openId；登录回跳沿用同一个。
-   * 登录前画布非空才算一次待保存；空画布不问。
-   */
-  const isPublicBoard = boardId === PUBLIC_BOARD_ID;
-  const [publicOpenReady, setPublicOpenReady] = useState(!isPublicBoard);
-  const [publicSavePending, setPublicSavePending] = useState(false);
-  const [publicSaveOpen, setPublicSaveOpen] = useState(false);
-
-  useEffect(() => {
-    if (!isPublicBoard) {
-      setPublicOpenReady(true);
-      return;
-    }
-    const opened = ensurePublicBoardOpen(boardId);
-    setPublicSavePending(opened.pending);
-    setPublicOpenReady(true);
-  }, [boardId, isPublicBoard]);
-
-  useEffect(() => {
-    if (!isPublicBoard || !publicOpenReady || !publicSavePending) return;
-    if (storeState?.authenticated !== true) return;
-    if (shouldOfferPublicSave(boardId)) {
-      markPublicSaveAsked(boardId);
-      setPublicSaveOpen(true);
-      return;
-    }
-    // 发起登录时画布还是空的：本次不问，但也不锁定这次打开。
-    settlePublicSaveLogin(boardId);
-  }, [isPublicBoard, publicOpenReady, publicSavePending, storeState?.authenticated, boardId]);
-
   const beginBoardLogin = () => {
     markClaimIntentFromBoard();
-    if (isPublicBoard) markPublicSaveLogin(boardId, (scene?.elements.length ?? 0) > 0);
   };
 
   /**
    * OAuth 登录回调落到白板页：没有经过 AuthFlow，所以在这里补一次认领入口。
    * 只认「白板页发起」且密码登录弹窗还没消费过的意图；首页 OAuth 没有标记，不弹。
-   * 公共板有待保存的当前板时让位给「保存当前板」，避免两个弹窗连弹。
    */
   const [claimPreview, setClaimPreview] = useState<ClaimPreview | null>(null);
   const claimIntentCheckedRef = useRef(false);
   useEffect(() => {
     if (claimIntentCheckedRef.current) return;
-    if (!publicOpenReady) return;
-    if (isPublicBoard && publicSavePending) return;
     if (!storeState?.authenticated) return;
     if (!hasUnpromptedClaimIntent()) return;
     claimIntentCheckedRef.current = true;
@@ -1142,7 +1099,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
       }
       if (res.ok) clearClaimIntentFromBoard();
     })();
-  }, [storeState?.authenticated, publicOpenReady, isPublicBoard, publicSavePending]);
+  }, [storeState?.authenticated]);
 
   useEffect(
     () => () => {
@@ -1561,7 +1518,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
 
   // 标题解析完成后才写回本机记录，避免占位标题覆盖已存的自定义名。
   // 服务端板名已到时以它为准（本机记录随之收敛到同一来源）。
-  // 游客侧只有一块固定 id 的公共板，不再累积「最近打开」；缩略图仍按身份落 IndexedDB。
+  // 游客侧只记录自己的草稿板标题；缩略图仍按身份落 IndexedDB。
   useEffect(() => {
     const resolved = serverTitle ?? title;
     if (!owner || resolved === null) return;
@@ -1885,6 +1842,28 @@ export function BoardPage({ boardId }: { boardId: string }) {
       </div>
     ) : null;
 
+  if (scene?.notFound) {
+    return (
+      <div className="wb-board">
+        <div className="wb-board__topbar">
+          <a className="wb-board__back" href={backHref} aria-label="返回上一级" onClick={handleBack}>
+            <IconBack />
+          </a>
+          <span className="wb-board__name">白板不存在</span>
+        </div>
+        <div className="wb-board__canvas" style={{ display: "grid", placeItems: "center" }}>
+          <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: "var(--space-3)", textAlign: "center" }}>
+            <strong data-testid="board-not-found">这块白板不存在或已被删除</strong>
+            <span className="wb-caption">链接可能已失效，也可能你没有访问权限。</span>
+            <a className="wb-btn wb-btn--primary wb-btn--pill" href={backHref}>
+              回到我的草稿板
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!scene) {
     return (
       <div className="wb-board">
@@ -1999,13 +1978,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         </div>
 
         {isGuest && !readonly ? (
-          <GuestBadge
-            title={
-              boardId === PUBLIC_BOARD_ID
-                ? "公共临时板：所有游客共用这一块，任何人可编辑或清空；登录后可创建属于自己的白板"
-                : "当前以游客身份编辑，登录后可保存到账号"
-            }
-          />
+          <GuestBadge title="当前以游客身份编辑，登录后可保存到账号" />
         ) : null}
         {readonly ? (
           <span className="wb-badge wb-badge--readonly" data-testid="readonly-badge">
@@ -3057,7 +3030,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
         />
       ) : null}
 
-      {claimPreview && !publicSaveOpen ? (
+      {claimPreview ? (
         <ClaimDialog
           preview={claimPreview}
           onClose={() => setClaimPreview(null)}
@@ -3068,17 +3041,6 @@ export function BoardPage({ boardId }: { boardId: string }) {
             void migrateGuestLocalData(result.userId, result.boards.map((board) => board.id)).finally(() => {
               notify(`已转入 ${result.transferred} 块临时板`);
             });
-          }}
-        />
-      ) : null}
-
-      {publicSaveOpen ? (
-        <PublicBoardSaveDialog
-          boardId={boardId}
-          onClose={() => setPublicSaveOpen(false)}
-          onSaved={(result) => {
-            setPublicSaveOpen(false);
-            notify(`已保存到「${result.title}」`);
           }}
         />
       ) : null}

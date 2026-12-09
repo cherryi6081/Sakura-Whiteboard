@@ -32,9 +32,9 @@ type UseCreateBoardOptions = {
 };
 
 const DEFAULT_MESSAGES: Record<CreateBoardFailureKind, string> = {
-  // 临时板已收敛为一块公共板：匿名"新建"只会进入同一块板，旧的 12 块 / 24h 3 块不再成立
-  quota: "临时板已改为所有人共用的一块公共板，直接打开就能画。",
-  capacity: "临时板已改为所有人共用的一块公共板，直接打开就能画。",
+  // 游客侧固定落到自己的草稿板：匿名"新建"只会进入同一块板，旧的 12 块 / 24h 3 块不再成立
+  quota: "游客使用本浏览器的草稿板，直接打开就能画。",
+  capacity: "游客使用本浏览器的草稿板，直接打开就能画。",
   offline: "连不上服务器，恢复网络后再试。",
   error: "没开成，再试一次。",
 };
@@ -114,7 +114,7 @@ export function useCreateBoard(options: UseCreateBoardOptions = {}) {
     setBusy(false);
 
     if (result.ok) {
-      // 游客侧不再累积"最近打开"：公共板恒指向同一 id，列表由服务端/常量决定。
+      // 游客侧不累积"最近打开"：草稿板由服务端按 wb_gid 决定。
       // 模板落图也只对登录用户生效：游客反复「新建」返回的是同一块草稿板，重复落图会叠加内容。
       if (effectiveOwner.kind === "user") {
         recordRecentBoard({ id: result.data.id, title: result.data.title }, effectiveOwner);

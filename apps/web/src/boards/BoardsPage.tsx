@@ -9,8 +9,6 @@ import { AccountSettingsDialog, oauthBindErrorMessage } from "../auth/AccountSet
 import { ClaimDialog } from "../auth/ClaimDialog";
 import { migrateGuestLocalData } from "../auth/claimLocalData";
 import { clearClaimIntentFromBoard, hasClaimIntentFromBoard, markClaimIntentFromBoard } from "../auth/claimIntent";
-import { markPublicSaveAsked, shouldOfferPublicSave } from "../auth/publicBoardSave";
-import { PublicBoardSaveDialog } from "../board/PublicBoardSaveDialog";
 import { SaveToAccountBanner } from "../auth/GuestBadge";
 import {
   batchPinBoards,
@@ -21,7 +19,6 @@ import {
   fetchTrashCount,
   renameBoard,
   reorderBoard,
-  resetPublicBoard,
   restoreBoard,
   ROLE_LABEL,
   setBoardArchived,
@@ -63,7 +60,7 @@ import { DialogClose } from "../ui/DialogClose";
 import { UserMark } from "../ui/UserMark";
 import sakuraMark from "../assets/sakura-mark.png";
 import type { SpaceSummary } from "@whiteboard/shared";
-import { LIMITS, PUBLIC_BOARD_ID } from "@whiteboard/shared";
+import { LIMITS } from "@whiteboard/shared";
 import { fetchSpaces } from "./spaceApi";
 import { SpaceSwitcher } from "./SpaceSwitcher";
 import { NotificationBell } from "../notifications/NotificationBell";
@@ -73,7 +70,7 @@ import { SpaceSettings } from "./SpaceSettings";
  * 我的白板列表（视觉方案 §4.2）。
  *
  * - 登录用户：`GET /api/boards`（置顶优先，其次最近编辑倒序），按页拉全，不限数量；
- *   游客 401 → 列表只有自己的那块草稿板，公共演示沙盒改为页面上的一处文字入口。
+ *   游客 401 → 列表只有自己的那块草稿板。
  * - 背景 A：天空渐变前四档在 420px 内淡回 `--bg`，右上角一枝樱花；<700px 隐藏枝条。
  * - 卡片缩略图来自进板首帧快照（IndexedDB `wb-cache/thumbs`），没有快照时回退线稿图标。
  * - 骨架与真实卡片同盒模型（16:10 缩略图 / 22px 标题行 / 24px 元信息行）；
@@ -104,8 +101,8 @@ type CardModel = {
   badgeTone: "role" | "readonly" | "guest" | "member";
   role: string;
   guest?: boolean;
-  /** 游客卡片：不提供改名/置顶/删除等单板操作，只能进入（公共演示沙盒已改为文字入口） */
-  publicBoard?: boolean;
+  /** 游客卡片：不提供改名/置顶/删除等单板操作，只能进入草稿板 */
+  noActions?: boolean;
   /** 团队空间：这块板是不是我创建的 */
   isOwn?: boolean;
   /** 服务端保存的缩略图地址（带内容哈希）；为空时回退到本机 IndexedDB 缩略图 */
@@ -163,8 +160,7 @@ const BOARD_ORIGIN_LOGIN_HREF = "/login?next=%2Fboards&from=board";
 
 /**
  * 游客态列表页的登录入口：只落认领意图。
- * 现在游客列表展示的是自己的草稿板，登录后由认领横幅处理转入；
- * 不再去探测公共演示板内容（那条路径只在公共板页面内使用）。
+ * 现在游客列表展示的是自己的草稿板，登录后由认领横幅处理转入。
  */
 async function startBoardOriginLogin(): Promise<void> {
   markClaimIntentFromBoard();
@@ -174,13 +170,12 @@ async function startBoardOriginLogin(): Promise<void> {
 /**
  * 游客视图的列表卡片：至多一张——自己的草稿板。
  *
- * 草稿板由服务端按签名 `wb_gid` 惰性创建，列表从 `/api/guest/boards` 读取；
- * 公共演示沙盒既不再作为卡片出现，也不会在接口失败时顶替成列表项。
+ * 草稿板由服务端按签名 `wb_gid` 惰性创建，列表从 `/api/guest/boards` 读取。
  * 「至多一张」的口径由 `guestBoardCards()` 统一兜底，见 boardList.ts。
  */
 async function loadGuestBoardItems(): Promise<RecentBoard[]> {
   const result = await fetchGuestBoards();
-  // 接口失败：保留空列表，页面上的「进入公共演示沙盒」文字入口仍然可用
+  // 接口失败：保留空列表
   if (!result.ok) return guestBoardCards();
   const draft = result.data.boards[0];
   return guestBoardCards({
@@ -218,7 +213,6 @@ export function BoardsPage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** 顶栏账号胶囊打开的账号设置弹窗；完整 user 用于回填邮箱/颜色与资料更新 */
   const [meUser, setMeUser] = useState<AuthUser | null>(null);
-  const [publicSaveOpen, setPublicSaveOpen] = useState(false);
   /** 与 me 同步的登录方式，账号弹窗用它决定显示「绑定」还是「解绑」 */
   const [meMethods, setMeMethods] = useState<string[]>([]);
   /** GitHub 绑定回调带回的提示；打开账号弹窗时展示一次 */
@@ -255,9 +249,6 @@ export function BoardsPage() {
   /** 游客删除临时板：物理删除不可恢复，先确认再走接口 */
   const [guestTrash, setGuestTrash] = useState<CardModel | null>(null);
   const [guestTrashBusy, setGuestTrashBusy] = useState(false);
-  /** 清空公共临时板：破坏性且影响所有人，必须先二次确认 */
-  const [publicResetOpen, setPublicResetOpen] = useState(false);
-  const [publicResetBusy, setPublicResetBusy] = useState(false);
   const selectEntryRef = useRef<HTMLButtonElement>(null);
   // 拖拽排序：组内接管（方案 B），置顶组与普通组固定，不跨组
   const [sortMode, setSortModeState] = useState<BoardSortMode>("auto");
@@ -332,7 +323,7 @@ export function BoardsPage() {
         setView({ kind: "unknown" });
         return;
       }
-      // 401：确实未登录，列表切到游客自己的草稿板 + 公共演示沙盒
+      // 401：确实未登录，列表切到游客自己的草稿板
       setActiveOwner(GUEST_OWNER);
       setOwner(GUEST_OWNER);
       setSpaces([]);
@@ -438,15 +429,6 @@ export function BoardsPage() {
       "",
       `${window.location.pathname}${query ? `?${query}` : ""}${window.location.hash}`,
     );
-  }, [meUser]);
-
-  // 从游客态列表页登录、且公共板有内容：优先问「保存当前公共板」，
-  // 历史认领横幅在弹窗关闭后再露出。
-  useEffect(() => {
-    if (!meUser) return;
-    if (!shouldOfferPublicSave(PUBLIC_BOARD_ID)) return;
-    markPublicSaveAsked(PUBLIC_BOARD_ID);
-    setPublicSaveOpen(true);
   }, [meUser]);
 
   // 搜索输入防抖 250ms：trim 后比较，只敲空格不会触发请求
@@ -762,8 +744,8 @@ export function BoardsPage() {
             badgeTone: "guest",
             role: "editor",
             guest: true,
-            // 游客卡片不提供改名/置顶/删除等单板操作（沿用 publicBoard 标记走同一条禁用分支）
-            publicBoard: true,
+            // 游客卡片不提供改名/置顶/删除等单板操作
+            noActions: true,
           }));
 
   const cardsReady = listReady && thumbsReady;
@@ -1053,8 +1035,8 @@ export function BoardsPage() {
   };
 
   const openMenu = (board: CardModel, anchor: MenuAnchor, trigger: HTMLElement | null) => {
-    // 公共板没有单板操作（改名/置顶/删除都会破坏"所有人共用一块"的语义）
-    if (board.publicBoard) return;
+    // 游客草稿板没有单板操作（改名/置顶/删除）
+    if (board.noActions) return;
     setMenu({ board, anchor, trigger });
   };
 
@@ -1180,24 +1162,6 @@ export function BoardsPage() {
     await trashBoard(board);
     setGuestTrashBusy(false);
     setGuestTrash(null);
-  };
-
-  /** 清空公共板：服务端按正常 delete op 落库并广播，在线/离线客户端都会收敛 */
-  const confirmPublicReset = async () => {
-    if (publicResetBusy) return;
-    setPublicResetBusy(true);
-    const result = await resetPublicBoard();
-    setPublicResetBusy(false);
-    if (!result.ok) {
-      setToast("没清空成功，稍后再试。");
-      return;
-    }
-    setPublicResetOpen(false);
-    // 本地也要立刻反映为空：删掉这块板的缓存场景/队列/缩略图。
-    // 否则本机缓存里尚未同步或旧的场景会在再次打开时顶掉服务端的空快照。
-    await clearBoardCache(PUBLIC_BOARD_ID);
-    setThumbEpoch((epoch) => epoch + 1);
-    setToast(result.data.cleared > 0 ? `已清空 ${result.data.cleared} 个元素` : "这本来就是一块空板");
   };
 
   const undoLast = async () => {
@@ -1799,7 +1763,7 @@ export function BoardsPage() {
   };
 
   const startRename = (board: CardModel) => {
-    if (readOnly || board.publicBoard) return;
+    if (readOnly || board.noActions) return;
     editRef.current = { id: board.id, value: board.title, original: board.title, cancelled: false };
     setEditingId(board.id);
     setEditValue(board.title);
@@ -2162,17 +2126,6 @@ export function BoardsPage() {
                 </span>
               ) : (
                 <>
-                  {isGuest ? (
-                    <button
-                      className="wb-btn wb-btn--ghost"
-                      type="button"
-                      onClick={() => setPublicResetOpen(true)}
-                      data-testid="boards-reset-public"
-                    >
-                      <IconTrash />
-                      清空公共板
-                    </button>
-                  ) : null}
                   <button
                     className="wb-btn wb-btn--primary wb-btn--pill"
                     type="button"
@@ -2195,20 +2148,6 @@ export function BoardsPage() {
           </div>
         )}
 
-        {/* 公共演示沙盒：不再占列表卡片，只在游客视图保留这一处文字入口 */}
-        {isGuest ? (
-          <p className="wb-boards__sandbox">
-            <a
-              className="wb-link"
-              href={boardHref(PUBLIC_BOARD_ID, currentListHref())}
-              data-testid="boards-public-sandbox"
-            >
-              进入公共演示沙盒
-            </a>
-            <span className="wb-caption">所有人共用的一块板，内容公开；你的草稿板仍只属于本浏览器。</span>
-          </p>
-        ) : null}
-
         {createError ? (
           <div className="wb-inline-note wb-inline-note--danger" style={{ marginTop: "var(--space-4)" }} role="alert">
             <IconAlert />
@@ -2216,7 +2155,7 @@ export function BoardsPage() {
           </div>
         ) : null}
 
-        {claimBarVisible && preview && preview.count > 0 && !publicSaveOpen ? (
+        {claimBarVisible && preview && preview.count > 0 ? (
           <div className="wb-banner wb-banner--info wb-boards__banner" role="status" data-testid="claim-banner">
             <span>
               {preview.count} 块历史临时板，要转入当前账号吗？不转入的话，它们不会出现在任何列表里。
@@ -2520,57 +2459,6 @@ export function BoardsPage() {
         </div>
       ) : null}
 
-      {publicResetOpen ? (
-        <div
-          className="wb-overlay"
-          onPointerDown={(event) => {
-            if (event.target === event.currentTarget && !publicResetBusy) setPublicResetOpen(false);
-          }}
-        >
-          <div
-            className="wb-dialog wb-trash__dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="wb-public-reset-title"
-            onKeyDown={(event) => {
-              if (event.key === "Escape" && !publicResetBusy) {
-                event.preventDefault();
-                setPublicResetOpen(false);
-              }
-            }}
-          >
-            <DialogClose onClose={() => setPublicResetOpen(false)} disabled={publicResetBusy} />
-            <h2 className="wb-dialog__title" id="wb-public-reset-title" title="清空公共临时板？">
-              <span>清空公共临时板？</span>
-            </h2>
-            <p className="wb-dialog__desc">
-              这是所有人共用的一块板，清空会删掉所有人当前画布上的内容，且无法恢复；正在编辑的人会立刻看到画布被清空。
-              历史游客板与账号里的白板不受影响。
-            </p>
-            <div className="wb-dialog__actions">
-              <button
-                className="wb-btn wb-btn--ghost"
-                type="button"
-                autoFocus
-                disabled={publicResetBusy}
-                onClick={() => setPublicResetOpen(false)}
-              >
-                取消
-              </button>
-              <button
-                className="wb-btn wb-btn--danger"
-                type="button"
-                disabled={publicResetBusy}
-                onClick={() => void confirmPublicReset()}
-                data-testid="boards-reset-confirm"
-              >
-                {publicResetBusy ? "清空中…" : "确认清空"}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-
       {trashConfirm ? (
         <BatchTrashDialog
           rows={trashConfirm.rows}
@@ -2670,17 +2558,6 @@ export function BoardsPage() {
         />
       ) : null}
 
-      {publicSaveOpen ? (
-        <PublicBoardSaveDialog
-          boardId={PUBLIC_BOARD_ID}
-          onClose={() => setPublicSaveOpen(false)}
-          onSaved={(result) => {
-            setPublicSaveOpen(false);
-            setToast(`已保存到「${result.title}」`);
-            void load();
-          }}
-        />
-      ) : null}
     </div>
   );
 }

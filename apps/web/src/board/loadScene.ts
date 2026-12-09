@@ -23,6 +23,8 @@ export type BoardScene = {
    * 非 fresh 时界面给出"未同步"提示，联网后由 join 补拉收敛。
    */
   sync: "fresh" | "stale" | "offline";
+  /** 服务端 404：板不存在 / 已删除 / 无权限，界面按「不存在」处理 */
+  notFound?: boolean;
 };
 
 /**
@@ -74,7 +76,7 @@ export async function loadBoardScene(
     if (!watermark.ok) {
       if (watermark.status === 404) {
         await clearBoardCache(boardId).catch(() => undefined);
-        return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+        return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", notFound: true, loadMs: performance.now() - started };
       }
       console.warn(`[board] 水位校验失败 status=${watermark.status} code=${watermark.code}`);
       // 服务端有响应（5xx/解析失败）说明网络还在：再要一次权威整板，避免用可能的旧缓存开板；
@@ -95,7 +97,7 @@ export async function loadBoardScene(
         }
         if (retry.status === 404) {
           await clearBoardCache(boardId).catch(() => undefined);
-          return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+          return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", notFound: true, loadMs: performance.now() - started };
         }
       }
       void touchCache(boardId);
@@ -131,7 +133,7 @@ export async function loadBoardScene(
     }
     if (snapshot.status === 404) {
       await clearBoardCache(boardId).catch(() => undefined);
-      return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+      return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", notFound: true, loadMs: performance.now() - started };
     }
     console.warn(`[board] 落后但权威快照失败 status=${snapshot.status} code=${snapshot.code}`);
     void touchCache(boardId);
@@ -155,7 +157,7 @@ export async function loadBoardScene(
 
   if (snapshot.status === 404) {
     await clearBoardCache(boardId).catch(() => undefined);
-    return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", loadMs: performance.now() - started };
+    return { elements: [], fonts: [], source: "placeholder", seq: 0, sync: "fresh", notFound: true, loadMs: performance.now() - started };
   }
   console.warn(`[board] 快照接口失败 status=${snapshot.status} code=${snapshot.code}`);
   return {

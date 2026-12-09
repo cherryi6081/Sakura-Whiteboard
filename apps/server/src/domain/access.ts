@@ -12,7 +12,6 @@ import { resolveSpaceRole } from './spaceAccess.js';
  * `guestId` / `role` / `permission`。规则：
  *
  * 1. 板不存在 / 已在回收站 → `not_found`（软删除后分享链接与协作者一律失效）；
- * 1.5. **公共临时板**（`is_public=true`）→ 任何人都是 `editor`，拥有全部能力位；
  * 2. **归入空间的板**：角色取 `space_members`；
  * 3. 无空间的旧板：会话用户是 `owner_id` → `owner`；
  * 4. **无会话**且签名游客是 `owner_guest_id` → `owner`；
@@ -46,9 +45,6 @@ export async function resolveBoardAccess(
 ): Promise<AccessResult> {
   const board = await getBoardForJoin(boardId);
   if (!board || board.deleted_at) return { ok: false, reason: 'not_found' };
-
-  // 公共临时板不归属任何账号/浏览器：所有身份一视同仁，直接可编辑
-  if (board.is_public) return { ok: true, board, role: 'editor', capabilities: ALL, shareLinkId: null };
 
   // 空间成员优先：这是团队白板的唯一权限来源
   if (board.space_id && identity.userId) {

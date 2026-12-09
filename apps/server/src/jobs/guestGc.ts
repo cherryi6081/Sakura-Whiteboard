@@ -38,8 +38,7 @@ import { hasRunToday, markRunCompleted } from './jobRuns.js';
  * - CLI 默认 dry-run，必须 `--apply --yes` 才改库/删对象；
  * - 进程内调度由 `GUEST_GC_ENABLED` 控制，默认只在 production 开启；
  * - 多副本靠 `withJobLock` 只让一个实例执行；
- * - 只处理 `owner_guest_id is not null and is_public = false` 的板，
- *   公共临时板与已认领（`owner_guest_id` 被清空）的板天然不在范围内。
+ * - 只处理 `owner_guest_id is not null` 的板，已认领（`owner_guest_id` 被清空）的板天然不在范围内。
  */
 
 export type GuestGcOptions = {
@@ -101,7 +100,6 @@ export async function softDeleteExpiredGuestBoards(retentionDays: number, batchS
       `with picked as (
          select id from boards
           where owner_guest_id is not null
-            and is_public = false
             and deleted_at is null
             and last_edited_at <= now() - make_interval(days => $1::int)
           order by last_edited_at
@@ -143,7 +141,6 @@ export async function purgeExpiredGuestBoards(
         const { rows } = await client.query<{ id: string }>(
           `select id from boards
             where owner_guest_id is not null
-              and is_public = false
               and deleted_at is not null
               and deleted_at <= now() - make_interval(days => $1::int)
             order by deleted_at
@@ -227,9 +224,9 @@ export async function runGuestGc(options: GuestGcOptions = {}): Promise<GuestGcS
   const batchSize = validateInt('batchSize', options.batchSize ?? 200, 1, 1000);
   const apply = options.apply === true;
 
-  const expiredWhere = `owner_guest_id is not null and is_public = false and deleted_at is null
+  const expiredWhere = `owner_guest_id is not null and deleted_at is null
         and last_edited_at <= now() - make_interval(days => $1::int)`;
-  const pendingWhere = `owner_guest_id is not null and is_public = false and deleted_at is not null
+  const pendingWhere = `owner_guest_id is not null and deleted_at is not null
         and deleted_at <= now() - make_interval(days => $1::int)`;
 
   const expiredCount = await countBoards(expiredWhere, [retentionDays]);

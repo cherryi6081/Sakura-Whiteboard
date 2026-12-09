@@ -4,11 +4,10 @@ import { pool } from '../infra/db.js';
 /**
  * 游客独立草稿板（每个签名游客最多一块）。
  *
- * - 归属：`owner_guest_id = guestId`，`is_guest_draft = true`，`is_public = false`；
+ * - 归属：`owner_guest_id = guestId`，`is_guest_draft = true`；
  *   权限由 `resolveBoardAccess` 的游客分支识别（owner_guest_id 匹配即 owner）。
  * - **幂等**：第一次进入时惰性插入，之后（同一 `wb_gid`）永远返回同一行；
  *   并发请求用游客维度的 advisory lock 串行，数据库唯一索引（0023）兜底。
- * - 公开板 `pub_temp_001` 不在本模块范围内：它继续作为所有人可访问的演示沙盒。
  * - 生命周期沿用既有游客板规则：30 天未编辑软删、软删满 7 天硬删（`jobs/guestGc.ts`）。
  */
 
@@ -29,8 +28,7 @@ export type GuestDraftBoard = {
 };
 
 const DRAFT_COLUMNS = 'id, title, last_edited_at, created_at';
-const DRAFT_WHERE =
-  'owner_guest_id = $1 and is_guest_draft = true and is_public = false and deleted_at is null';
+const DRAFT_WHERE = 'owner_guest_id = $1 and is_guest_draft = true and deleted_at is null';
 
 function toInfo(row: DraftRow): GuestDraftBoard {
   return {
@@ -83,8 +81,8 @@ export async function ensureGuestDraftBoard(guestId: string): Promise<GuestDraft
     }
 
     const { rows } = await client.query<DraftRow>(
-      `insert into boards (id, title, owner_id, owner_guest_id, share_mode, is_public, is_guest_draft)
-       values ($1, $2, null, $3, 'private', false, true)
+      `insert into boards (id, title, owner_id, owner_guest_id, share_mode, is_guest_draft)
+       values ($1, $2, null, $3, 'private', true)
        returning ${DRAFT_COLUMNS}`,
       [nanoid(12), GUEST_DRAFT_BOARD_TITLE, guestId],
     );

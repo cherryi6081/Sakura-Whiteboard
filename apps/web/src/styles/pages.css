@@ -1839,19 +1839,6 @@ body:has(.wb-home) {
   color: var(--rose-700);
 }
 
-/* 游客视图：公共演示沙盒不占列表卡片，改为页头下方的一处文字入口 */
-.wb-boards__sandbox {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--space-2);
-  margin-top: var(--space-3);
-}
-
-.wb-boards__sandbox .wb-caption {
-  color: var(--neutral-700);
-}
-
 .wb-boards__banner {
   margin-top: var(--space-4);
   border: 1px solid var(--rose-200);

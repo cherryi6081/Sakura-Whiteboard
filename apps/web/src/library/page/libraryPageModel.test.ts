@@ -166,11 +166,11 @@ describe("countPacks", () => {
 
 describe("isBoardReturnPath", () => {
   it("只有 /board/<12 位> 才允许回板插入，分享参数不影响判断", () => {
-    expect(isBoardReturnPath("/board/pub_temp_001")).toBe(true);
-    expect(isBoardReturnPath("/board/pub_temp_001?share=1")).toBe(true);
-    expect(isBoardReturnPath("/board/pub_temp_001#c")).toBe(true);
+    expect(isBoardReturnPath("/board/AbCdEf123456")).toBe(true);
+    expect(isBoardReturnPath("/board/AbCdEf123456?share=1")).toBe(true);
+    expect(isBoardReturnPath("/board/AbCdEf123456#c")).toBe(true);
     expect(isBoardReturnPath("/boards")).toBe(false);
-    expect(isBoardReturnPath("/library?from=/board/pub_temp_001")).toBe(false);
+    expect(isBoardReturnPath("/library?from=/board/AbCdEf123456")).toBe(false);
     expect(isBoardReturnPath(null)).toBe(false);
   });
 });

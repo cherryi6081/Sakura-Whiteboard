@@ -6,22 +6,19 @@ import { identityOf } from '../../auth/identity.js';
 import { issueGuestCookie } from '../../auth/guestCookie.js';
 import { ensurePersonalSpace } from '../../domain/spaceAccess.js';
 import { BOARD_CAPACITY } from '../../domain/boardCapacity.js';
-import { ensurePublicBoard } from '../../domain/publicBoard.js';
 import { ensureGuestDraftBoard } from '../../domain/guestDraft.js';
 
 /**
  * 游客接口（开发文档 §7.1.7）。
  *
  * - `GET /api/guest/me`：前端启动时调用一次，确保签名 `wb_gid` 已下发（HttpOnly，JS 读不到），
- *   并返回游客徽标、**游客独立草稿板**（首次访问惰性创建）与公共演示沙盒信息。
+ *   并返回游客徽标与**游客独立草稿板**（首次访问惰性创建）。
  *   已登录时仍返回 guestId —— 它是"历史游客板"的认领凭据；此时不创建草稿板。
  * - `GET /api/guest/boards`：当前游客自己的草稿板列表（最多一块）。
  * - `GET /api/guest/claim-preview` / `POST /api/guest/claim`：需会话；认领的凭据是
  *   **会话里的 userId + 当前请求 cookie 里的 guestId**，不接受任何跨用户传递。
  * - 转入口径：**全部转入**，不接收前端 id 列表、不做部分转入、不淘汰已有板；
  *   登录账号不限量，因此转入**不做任何容量判定**，转入目标固定为当前账号的个人空间。
- * - **公共临时板不参与转入**：它没有 owner_guest_id（也不属于任何浏览器），
- *   `owner_guest_id = $guestId` 的筛选天然把它排除在外。
  */
 
 export const guestRouter = Router();
@@ -60,7 +57,6 @@ guestRouter.get(
       }
     }
 
-    const publicBoard = await ensurePublicBoard();
     // 未登录才创建草稿板；已登录用户继续走认领流程，不在服务端偷偷多建一块
     const draftBoard = identity.userId ? null : await ensureGuestDraftBoard(guestId);
 
@@ -71,12 +67,8 @@ guestRouter.get(
       isGuest: !identity.userId,
       authenticated: Boolean(identity.userId),
       user,
-      /**
-       * 游客不再有「N / 12」「24h 3 块」这类配额：每人最多一块独立草稿板。
-       * 公共板 `pub_temp_001` 仍作为所有人的演示沙盒单独返回。
-       */
+      /** 游客不再有「N / 12」「24h 3 块」这类配额：每人最多一块独立草稿板。 */
       quota: null,
-      publicBoard,
       draftBoard,
     });
   }),
@@ -85,7 +77,7 @@ guestRouter.get(
 /**
  * `GET /api/guest/boards` —— 当前游客自己的白板列表（最多一块草稿板）。
  *
- * 游客没有空间概念，列表就是「我的草稿板」；公共演示沙盒单独放在 `publicBoard`。
+ * 游客没有空间概念，列表就是「我的草稿板」。
  * 登录用户请使用 `GET /api/boards`。
  */
 guestRouter.get(
@@ -95,7 +87,6 @@ guestRouter.get(
     if (identity.userId) throw new AppError(401, 'UNAUTHENTICATED', '登录用户请使用 /api/boards');
     const guestId = identity.guestId ?? issueGuestCookie(res);
     const draft = await ensureGuestDraftBoard(guestId);
-    const publicBoard = await ensurePublicBoard();
 
     res.json({
       boards: [
@@ -107,7 +98,6 @@ guestRouter.get(
           public: false,
         },
       ],
-      publicBoard,
     });
   }),
 );

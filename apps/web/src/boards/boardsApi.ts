@@ -59,8 +59,6 @@ export const BOARDS_PAGE_SIZE = 50;
 export type GuestBoardList = {
   /** 当前游客自己的草稿板（最多一块，列表唯一展示来源） */
   boards: { id: string; title: string; lastEditedAt: string; role?: string; public?: boolean }[];
-  /** 公共演示沙盒：仅作页面文字入口跳转，不渲染成列表卡片 */
-  publicBoard: { id: string; title: string; lastEditedAt?: string };
 };
 
 /** 游客自己的白板列表；登录用户走 `fetchBoards`。 */
@@ -190,19 +188,6 @@ export function createBoard(title?: string, spaceId?: string): Promise<ApiResult
   return request<CreatedBoard>("/api/boards", {
     method: "POST",
     body: JSON.stringify(body),
-  });
-}
-
-/**
- * 清空公共临时板（所有人共用的一块）。
- *
- * 破坏性操作：服务端要求 `confirm: true`，调用方必须先让用户二次确认。
- * 清空按正常的 delete op 落库并广播给在线客户端，不删板、不影响历史游客板。
- */
-export function resetPublicBoard(): Promise<ApiResult<{ boardId: string; cleared: number }>> {
-  return request<{ boardId: string; cleared: number }>("/api/public-board/reset", {
-    method: "POST",
-    body: JSON.stringify({ confirm: true }),
   });
 }
 

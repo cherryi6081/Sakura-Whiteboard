@@ -8,7 +8,6 @@ import { boardsRouter } from './routes/boards.js';
 import { authRouter } from './routes/auth.js';
 import { accountSecurityRouter } from './routes/accountSecurity.js';
 import { guestRouter } from './routes/guest.js';
-import { publicBoardRouter } from './routes/publicBoard.js';
 import { sharesRouter } from './routes/shares.js';
 import { exportsRouter } from './routes/exports.js';
 import { shareSessionsRouter } from './routes/shareSessions.js';
@@ -71,7 +70,6 @@ export function createApp() {
   app.use('/api', accountSecurityRouter);
   app.use('/api', avatarRouter);
   app.use('/api', guestRouter);
-  app.use('/api', publicBoardRouter);
   app.use('/api', sharesRouter);
   // 异步导出任务：/boards/:id/exports 需要在 boardsRouter 之前匹配
   app.use('/api', exportsRouter);

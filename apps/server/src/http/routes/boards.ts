@@ -21,8 +21,7 @@ import { boardTitleKey, normalizeBoardTitle, uniqueBoardTitle } from '../../doma
  * 白板 REST（M5-1）。
  *
  * - `POST /api/boards`：登录用户 `owner_id = userId`，**不限数量**；无会话时返回该游客
- *   唯一的一块草稿板（首次惰性创建，重复调用返回同一块，见 `domain/guestDraft.ts`；
- *   公共演示沙盒 `pub_temp_001` 仍可通过固定地址访问）。
+ *   唯一的一块草稿板（首次惰性创建，重复调用返回同一块，见 `domain/guestDraft.ts`）。
  * - `GET /api/boards`：**仅登录用户**，游客 401（游客列表走 `GET /api/guest/boards`）。
  * - `GET /api/boards/:id/ops|snapshot`：身份与权限统一由 `resolveBoardAccess` 推导，
  *   不再按"share_mode != private"放行；陌生人访问 private 板一律 404。
@@ -118,7 +117,7 @@ boardsRouter.post(
       }
     } else {
       // 游客：每人最多一块独立草稿板。首次进入惰性创建，重复调用返回同一块，
-      // 不会产生第二块；不再把所有人引导到公共演示沙盒 `pub_temp_001`。
+      // 不会产生第二块。
       const guestId = identity.guestId ?? issueGuestCookie(res);
       const draft = await ensureGuestDraftBoard(guestId);
       res.status(201).json({
@@ -475,7 +474,7 @@ boardsRouter.post(
 
 /** `POST /api/boards/batch/trash` —— 批量删除。
  *  登录成员移入回收站（所有者任意；编辑者仅自己创建的）；
- *  历史游客板没有回收站，按 cookie 归属物理删除（公共临时板没有归属者，删不掉）。 */
+ *  历史游客板没有回收站，按 cookie 归属物理删除。 */
 boardsRouter.post(
   '/boards/batch/trash',
   handle(async (req, res) => {

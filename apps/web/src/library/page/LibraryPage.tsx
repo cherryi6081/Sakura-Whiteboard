@@ -1603,7 +1603,7 @@ export function LibraryPage({ from, initialScope }: Props) {
                         : activePack.origin === "published"
                           ? installed.scope === "user"
                             ? "已保存到你的账号，换设备登录仍在；如需移除，到画板侧栏的素材包里操作。"
-                            : "游客添加为临时收录，30 天后随公共临时板清理；如需移除，到画板侧栏的素材包里操作。"
+                            : "游客添加为临时收录，30 天后随游客草稿板清理；如需移除，到画板侧栏的素材包里操作。"
                           : "已在本机素材库；从画板进入后可整包插入。"}
                   </span>
                 </div>

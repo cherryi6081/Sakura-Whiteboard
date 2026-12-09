@@ -150,7 +150,7 @@ export function attachRealtime(httpServer: HttpServer) {
   io.adapter(createAdapter(pub, sub));
 
   const ns = io.of('/board');
-  // 让 HTTP 写路径（公共临时板清空）也能按正常下行事件广播；见 boardBroadcast.ts
+  // 让 HTTP 写路径（例如历史回滚）也能按正常下行事件广播；见 boardBroadcast.ts
   bindBoardNamespace(ns);
   /**
    * 本实例的 presence 注册表。跨实例的完整名单由 `presenceStore`（Redis）合并进来，
