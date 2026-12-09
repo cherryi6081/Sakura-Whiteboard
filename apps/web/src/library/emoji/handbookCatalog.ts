@@ -12,7 +12,7 @@
  * 不进画板侧栏；用户在素材库里添加后才由持久化层决定是否进入侧栏。
  * 原图随应用打包在 `public/handbook/<slug>/`，缩略图仍由网格懒生成。
  */
-import { CATALOG_THEMES, type CatalogThemeSeed } from "./handbookCatalog.generated";
+import type { CatalogThemeSeed } from "./handbookCatalog.generated";
 import type { EmojiAsset, EmojiTheme } from "./types";
 
 type CatalogConfig = {
@@ -23,7 +23,7 @@ type CatalogConfig = {
   tags: string[];
 };
 
-const CONFIG: Record<string, CatalogConfig> = {
+export const CATALOG_CONFIG: Record<string, CatalogConfig> = {
   "bread-friends": {
     label: "面包朋友",
     short: "面包",
@@ -996,6 +996,56 @@ const CONFIG: Record<string, CatalogConfig> = {
   },
 };
 
+/**
+ * 目录项里的表情包 slug；其余目录项（CONFIG 中的其他 slug）归手账素材。
+ *
+ * 放在这里而不是 `categories.ts`：CONFIG 已经是目录 slug 的完整清单，
+ * 分类判断不必再为了拿 slug 而把 4MB 的生成目录静态拽进入口 bundle。
+ */
+const CATALOG_EMOJI_SLUGS = new Set([
+  "jili-1-3",
+  "l330",
+  "larme-my-melody",
+  "monamhee-friends-life",
+  "zanmang-loopy-ver10",
+  "sylvanian-cutout-2",
+  "dog-lies-down",
+  "chuguming-pink",
+  "meomeo-couple-6",
+  "k1502",
+  "mini-opanchu-usagi",
+  "soft-fluffy-fairy",
+  "ttyottyo-four-cut",
+  "l1054",
+  "l478",
+  "jirai-neon-icons",
+  "youyou-family",
+  "sylvanian-static-collection",
+  "mini-chubby-rabbit-bbanggle",
+  "flap-flap-bunny",
+  "moving-fuwamochi-usachan",
+  "love-death",
+  "newjeans",
+  "hyaluronic-duck",
+  "normal-life-badduk-2",
+  "teeny-tiny-mini-kedaengee-2",
+  "the-quirky-seal",
+  "hamster-dazzling-moves",
+  "teeny-tiny-hamster",
+  "alien-or-cat",
+  "hello-frog-7",
+  "potato-puppy-gamja-2",
+  "the-little-cat-salon",
+  "moving-ddiringguri",
+  "tuktakpotato-2",
+  "esther-bunny-little",
+]);
+
+/** 目录项是否归「手账素材」（目录里除表情包外的主题） */
+export function isCatalogHandbookSlug(slug: string | null | undefined): boolean {
+  return Boolean(slug && slug in CATALOG_CONFIG && !CATALOG_EMOJI_SLUGS.has(slug));
+}
+
 /** 固定为导入批次日期，避免每次加载都变成「刚刚更新」 */
 const CATALOG_ADDED_AT = Date.UTC(2026, 10, 28, 16);
 const seqText = (seq: number) => String(seq).padStart(3, "0");
@@ -1019,7 +1069,7 @@ function summarize(assets: EmojiAsset[]) {
 }
 
 function buildTheme(seed: CatalogThemeSeed): EmojiTheme | null {
-  const config = CONFIG[seed.slug];
+  const config = CATALOG_CONFIG[seed.slug];
   if (!config) return null;
   // 新批次显式带上入库时间；旧批次没有该字段时沿用固定时间，保持排序稳定
   const addedAt = seed.addedAt ?? CATALOG_ADDED_AT;
@@ -1071,14 +1121,35 @@ function buildTheme(seed: CatalogThemeSeed): EmojiTheme | null {
   };
 }
 
+/**
+ * 完整素材清单（上万个条目、约 2.3MB）单独成 chunk，打开包详情时才加载；
+ * 素材册首屏改用轻量索引（handbookCatalog.index.generated）渲染卡片。
+ */
 let cached: EmojiTheme[] | null = null;
+let loading: Promise<EmojiTheme[]> | null = null;
 
 /** 目录项：只在素材库页面出现，不参与 `listThemes()`（画板侧栏） */
 export function listCatalogThemes(): EmojiTheme[] {
-  if (!cached) {
-    cached = CATALOG_THEMES.map(buildTheme).filter((theme): theme is EmojiTheme => Boolean(theme));
+  return cached ?? [];
+}
+
+/** 加载并缓存目录；重复调用复用同一个 Promise */
+export function loadCatalogThemes(): Promise<EmojiTheme[]> {
+  if (cached) return Promise.resolve(cached);
+  if (!loading) {
+    loading = import("./handbookCatalog.generated")
+      .then(({ CATALOG_THEMES }) => {
+        cached = CATALOG_THEMES.map(buildTheme).filter(
+          (theme): theme is EmojiTheme => Boolean(theme),
+        );
+        return cached;
+      })
+      .catch((err) => {
+        loading = null;
+        throw err;
+      });
   }
-  return cached;
+  return loading;
 }
 
 export function catalogThemeOfSlug(slug: string | null): EmojiTheme | null {

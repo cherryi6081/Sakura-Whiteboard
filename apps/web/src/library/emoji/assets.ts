@@ -26,6 +26,22 @@ export function assetUrl(asset: EmojiAsset): string | null {
   return `${base}${asset.file}`;
 }
 
+const CATALOG_FILE = /^handbook\/([^/]+)\/(\d+)\.(?:png|jpe?g|webp|gif)$/i;
+
+/**
+ * 目录包的静态封面缩略图（构建期生成 128px WebP）。
+ *
+ * 首屏卡片只取每包前四张封面；以前要先用 fetch 拉原图再在 canvas 里缩，
+ * 一次开页就是上百张大图的传输与解码。静态缩略图让封面直接走 `<img loading="lazy">`。
+ */
+export function catalogThumbUrl(asset: EmojiAsset): string | null {
+  if (asset.source !== "catalog" || !asset.file) return null;
+  const match = CATALOG_FILE.exec(asset.file);
+  if (!match) return null;
+  const base = import.meta.env.BASE_URL || "/";
+  return `${base}handbook-thumbs/${match[1]}/${match[2]}.webp`;
+}
+
 /** 原图 Blob：内置抓静态文件，导入/下载读 IndexedDB；preferRaw 时优先取未压缩原件 */
 export async function originalBlobOf(asset: EmojiAsset, preferRaw = false): Promise<Blob> {
   if (asset.source !== "builtin") {

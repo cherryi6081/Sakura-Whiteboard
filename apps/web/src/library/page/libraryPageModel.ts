@@ -5,7 +5,9 @@
  */
 import { CAT_LABEL } from "../catalog";
 import { isHandbookCategorySlug } from "../emoji/categories";
-import type { EmojiAsset, EmojiTheme } from "../emoji/types";
+import { catalogSearchTextOf } from "../emoji/catalogSearchIndex";
+import type { CatalogPackIndex } from "../emoji/handbookCatalog.index.generated";
+import type { EmojiAsset, EmojiTheme, PackAssetSeed } from "../emoji/types";
 import type { Graphic, Template, TemplateCat } from "../templates";
 import type { Component } from "../components";
 import { templateBytes } from "../templates/files";
@@ -62,6 +64,8 @@ export type LibraryPack = {
   license: string;
   source: string;
   attribution: string;
+  /** 目录索引预生成的搜索文本（含素材名）；没有时按 assets 实时拼装 */
+  searchText?: string;
 };
 
 const KIND_LABEL: Record<PackKind, string> = {
@@ -114,6 +118,7 @@ function themePack(theme: EmojiTheme): LibraryPack {
     license: "素材授权以原图包作者声明为准",
     source: authorOf(theme),
     attribution: theme.source === "catalog" ? "Sakura 素材库收录" : "用户导入或站内下载",
+    searchText: catalogSearchTextOf(theme.slug),
   };
 }
 
@@ -148,13 +153,12 @@ function templatePack(cat: TemplateCat, templates: Template[], components: Compo
   };
 }
 
-/** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包（模板 + 元件） */
-export function buildPacks(
-  themes: readonly EmojiTheme[],
+/** 工程模板按行业类别成包（模板 + 元件） */
+function buildTemplatePacks(
   templates: readonly Template[],
-  components: readonly Component[] = [],
+  components: readonly Component[],
 ): LibraryPack[] {
-  const packs = themes.map(themePack);
+  const packs: LibraryPack[] = [];
   const cats: TemplateCat[] = [];
   for (const item of [...templates, ...components]) {
     if (!cats.includes(item.cat)) cats.push(item.cat);
@@ -171,7 +175,99 @@ export function buildPacks(
   return packs;
 }
 
+/** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包（模板 + 元件） */
+export function buildPacks(
+  themes: readonly EmojiTheme[],
+  templates: readonly Template[],
+  components: readonly Component[] = [],
+): LibraryPack[] {
+  return [...themes.map(themePack), ...buildTemplatePacks(templates, components)];
+}
+
+function indexCoverAsset(entry: CatalogPackIndex, seed: PackAssetSeed): EmojiAsset {
+  const seq = pad(seed.seq);
+  return {
+    id: `sakura.emoji.${entry.slug}.${seq}`,
+    topic: entry.slug,
+    topicLabel: entry.label,
+    topicShort: entry.short,
+    topicGuide: entry.guide,
+    seq: seed.seq,
+    name: `${entry.label} ${seq}`,
+    shortName: `${entry.short} ${seq}`,
+    sourceFile: seed.sourceFile,
+    file: seed.file,
+    format: seed.format,
+    width: seed.width,
+    height: seed.height,
+    bytes: seed.bytes,
+    hash: seed.hash,
+    frames: seed.frames,
+    durationMs: seed.durationMs,
+    animated: seed.format === "gif",
+    tags: entry.tags,
+    source: "catalog",
+    packId: `catalog.${entry.slug}`,
+    version: "1.0",
+    addedAt: entry.addedAt,
+  };
+}
+
+/**
+ * 轻量索引 → 包：首屏只建 113 个包摘要，不展开上万条素材对象。
+ *
+ * `assets` 留空，打开包详情时再加载完整目录并整体重建（包 id 不变，
+ * 当前选中的包会自动从摘要切换成带素材的完整包）。
+ */
+export function buildIndexPacks(
+  index: readonly CatalogPackIndex[],
+  templates: readonly Template[],
+  components: readonly Component[] = [],
+): LibraryPack[] {
+  const packs = index.map<LibraryPack>((entry) => ({
+    id: `${entry.kind}:${entry.slug}`,
+    kind: entry.kind,
+    kindLabel: entry.kindLabel,
+    origin: "catalog",
+    slug: entry.slug,
+    addedAt: entry.addedAt,
+    name: entry.label,
+    author: "Sakura 素材库",
+    description: entry.guideLong || entry.guide,
+    tags: entry.tags,
+    formats: entry.formats,
+    animated: entry.animated,
+    count: entry.count,
+    bytes: entry.bytes,
+    updatedAt: entry.addedAt ?? 0,
+    assets: [],
+    items: [],
+    coverAssets: entry.covers.map((seed) => indexCoverAsset(entry, seed)),
+    coverItems: [],
+    license: "素材授权以原图包作者声明为准",
+    source: "Sakura 素材库",
+    attribution: "Sakura 素材库收录",
+    searchText: entry.searchText,
+  }));
+  return [...packs, ...buildTemplatePacks(templates, components)];
+}
+
+/**
+ * 包级搜索文本会展开上万条素材名；每敲一个字都重算一次会明显卡输入。
+ * 包对象在一次加载内是稳定的，按对象缓存即可。
+ */
+const packTextCache = new WeakMap<LibraryPack, string>();
+
 function themeText(pack: LibraryPack): string {
+  if (pack.searchText !== undefined) return pack.searchText;
+  const cached = packTextCache.get(pack);
+  if (cached !== undefined) return cached;
+  const text = buildThemeText(pack);
+  packTextCache.set(pack, text);
+  return text;
+}
+
+function buildThemeText(pack: LibraryPack): string {
   return [
     pack.name,
     pack.author,

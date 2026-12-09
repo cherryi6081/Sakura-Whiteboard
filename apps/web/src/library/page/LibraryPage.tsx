@@ -9,7 +9,8 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import sakuraMark from "../../assets/sakura-mark.png";
+// 1470×1033 的原图首屏要 712KB；素材册里最大只显示到 170px，改用 512px WebP
+import sakuraMark from "../../assets/sakura-mark-512.webp";
 import { CAT_LABEL } from "../catalog";
 import {
   FONT_CATEGORY_LABEL,
@@ -24,9 +25,11 @@ import {
   removeInstalledFont,
   useInstalledFonts,
 } from "../fonts/installedFonts";
-import { downloadEmojiAsset } from "../emoji/assets";
+import { catalogThumbUrl, downloadEmojiAsset } from "../emoji/assets";
 import { formatMB, listThemes, themeOfSlug } from "../emoji/themes";
-import { listCatalogThemes } from "../emoji/handbookCatalog";
+import { loadCatalogThemes } from "../emoji/handbookCatalog";
+import { CATALOG_INDEX } from "../emoji/handbookCatalog.index.generated";
+import { registerCatalogSearch } from "../emoji/catalogSearchIndex";
 import { subscribeExtraThemes } from "../emoji/registry";
 import { useEmojiOriginal, useEmojiThumb } from "../emoji/useEmojiThumb";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
@@ -34,6 +37,7 @@ import { TEMPLATES } from "../templates";
 import { COMPONENTS } from "../components";
 import { templateSvgDataUrl } from "../templates/files";
 import {
+  buildIndexPacks,
   buildPacks,
   countPacks,
   filterPacks,
@@ -60,6 +64,9 @@ import {
   usePublishedPacks,
 } from "../publishedPacks";
 import "./libraryPage.css";
+
+// 索引随素材册 chunk 一起到；注册后完整目录里的包也能复用同一份搜索文本
+registerCatalogSearch(CATALOG_INDEX);
 
 type Props = { from: string | null; initialScope?: "font" };
 type LoadState = "loading" | "ready" | "error";
@@ -204,7 +211,8 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-function CoverAsset({ asset }: { asset: EmojiAsset }) {
+/** 导入 / 公开包没有构建期缩略图：沿用运行时生成（eager，因为封面在首屏） */
+function RuntimeCoverAsset({ asset }: { asset: EmojiAsset }) {
   const { url, holderRef } = useEmojiThumb(asset, true);
   return (
     <span className="wb-libpage__cell">
@@ -213,6 +221,32 @@ function CoverAsset({ asset }: { asset: EmojiAsset }) {
       </span>
     </span>
   );
+}
+
+/** 目录包封面直接用构建期 128px WebP，懒加载；文件缺失时回退运行时缩略图 */
+function CatalogCoverAsset({ asset, src }: { asset: EmojiAsset; src: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <RuntimeCoverAsset asset={asset} />;
+  return (
+    <span className="wb-libpage__cell">
+      <span className="wb-libpage__cellinner">
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
+      </span>
+    </span>
+  );
+}
+
+function CoverAsset({ asset }: { asset: EmojiAsset }) {
+  const staticUrl = catalogThumbUrl(asset);
+  if (staticUrl) return <CatalogCoverAsset asset={asset} src={staticUrl} />;
+  return <RuntimeCoverAsset asset={asset} />;
 }
 
 function PackCover({ pack }: { pack: LibraryPack }) {
@@ -803,10 +837,11 @@ function StateBlock({
 
 export function LibraryPage({ from, initialScope }: Props) {
   const [status, setStatus] = useState<LoadState>("loading");
-  const [baseThemes, setBaseThemes] = useState<{ catalog: EmojiTheme[]; imported: EmojiTheme[] }>({
-    catalog: [],
-    imported: [],
-  });
+  /** 首屏只用轻量索引；完整素材清单在打开包详情时再加载 */
+  const catalogIndex = CATALOG_INDEX;
+  const [catalogFull, setCatalogFull] = useState<EmojiTheme[] | null>(null);
+  const [importedThemes, setImportedThemes] = useState<EmojiTheme[]>([]);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [loadError, setLoadError] = useState("未知错误");
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -866,12 +901,11 @@ export function LibraryPage({ from, initialScope }: Props) {
     setStatus("loading");
     const timer = window.setTimeout(() => {
       try {
-        // 目录项（11-29 五套 + 12-01 十二套手账）+ 用户自己导入/下载的包；
+        // 索引直接随页面 chunk 加载；这里只把用户自己导入/下载的包拆出来。
         // 已添加的目录项也会出现在 listThemes() 里，按真实来源拆开后再建包。
-        const catalogThemes = listCatalogThemes();
-        const importedThemes = userAddedThemes(listThemes());
+        const imported = userAddedThemes(listThemes());
         if (!alive) return;
-        setBaseThemes({ catalog: catalogThemes, imported: importedThemes });
+        setImportedThemes(imported);
         setStatus("ready");
       } catch (err) {
         if (!alive) return;
@@ -893,11 +927,12 @@ export function LibraryPage({ from, initialScope }: Props) {
     void loadInstalledFonts();
   }, []);
 
-  const catalogPacks = useMemo(
-    () => buildPacks(baseThemes.catalog, TEMPLATES, COMPONENTS),
-    [baseThemes.catalog],
-  );
-  const importedPacks = useMemo(() => buildPacks(baseThemes.imported, []), [baseThemes.imported]);
+  const catalogPacks = useMemo(() => {
+    if (catalogFull) return buildPacks(catalogFull, TEMPLATES, COMPONENTS);
+    if (catalogIndex) return buildIndexPacks(catalogIndex, TEMPLATES, COMPONENTS);
+    return [];
+  }, [catalogFull, catalogIndex]);
+  const importedPacks = useMemo(() => buildPacks(importedThemes, []), [importedThemes]);
 
   /** 服务端公开包 → 页面包；图片地址与作者、添加次数都以服务端返回为准 */
   const publishedPacks = useMemo<LibraryPack[]>(() => {
@@ -1114,12 +1149,30 @@ export function LibraryPage({ from, initialScope }: Props) {
     window.location.assign(from || "/boards");
   }, [from]);
 
-  const openPack = useCallback((pack: LibraryPack) => {
-    setActivePackId(pack.id);
-    setActiveFontId(null);
-    setSelectedId(null);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  }, []);
+  /** 打开包详情时才把完整素材清单拉下来；首屏只靠索引渲染卡片 */
+  const loadCatalogDetail = useCallback(async () => {
+    if (catalogFull) return;
+    setDetailLoading(true);
+    try {
+      setCatalogFull(await loadCatalogThemes());
+    } catch (err) {
+      console.warn("[library] 目录加载失败", err);
+      setNotice("包内素材加载失败，请重试");
+    } finally {
+      setDetailLoading(false);
+    }
+  }, [catalogFull]);
+
+  const openPack = useCallback(
+    (pack: LibraryPack) => {
+      setActivePackId(pack.id);
+      setActiveFontId(null);
+      setSelectedId(null);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      if (pack.origin === "catalog" && !pack.assets.length) void loadCatalogDetail();
+    },
+    [loadCatalogDetail],
+  );
 
   const closePack = useCallback(() => {
     setActivePackId(null);
@@ -1653,6 +1706,26 @@ export function LibraryPage({ from, initialScope }: Props) {
                     </button>
                   ) : null}
                 </>
+              ) : detailLoading ? (
+                <StateBlock icon={<IconImage />} title="正在加载包内素材…">
+                  完整素材清单按需加载，这里马上就好。
+                </StateBlock>
+              ) : activePack.origin === "catalog" ? (
+                <StateBlock
+                  icon={<IconImage />}
+                  title="包内素材还没加载出来"
+                  actions={
+                    <button
+                      type="button"
+                      className="wb-libpage__primary"
+                      onClick={() => void loadCatalogDetail()}
+                    >
+                      重新加载
+                    </button>
+                  }
+                >
+                  网络或本地缓存异常；重试会重新读取完整目录。
+                </StateBlock>
               ) : (
                 <StateBlock
                   icon={<IconImage />}

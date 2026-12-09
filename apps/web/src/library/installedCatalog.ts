@@ -8,7 +8,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { addLibraryTheme, fetchLibraryThemes, removeLibraryTheme, type LibraryThemeScope } from "./libraryApi";
-import { catalogThemeOfSlug } from "./emoji/handbookCatalog";
+import { catalogThemeOfSlug, loadCatalogThemes } from "./emoji/handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./emoji/store";
 import { loadPublishedPacks, publishedThemeOfSlug } from "./publishedPacks";
 import type { EmojiTheme } from "./emoji/types";
@@ -90,6 +90,16 @@ export function loadInstalledThemes(force = false): Promise<void> {
     if (seq !== requestSeq) return;
     if (result.ok) {
       const items = result.data.items ?? [];
+      // 已添加的目录包需要完整素材清单才能进画板侧栏；目录单独成 chunk，
+      // 这里只在确实有目录项时才把它拉下来（未添加过则不加载）。
+      if (items.length) {
+        try {
+          await loadCatalogThemes();
+        } catch (err) {
+          console.warn("[library] 目录加载失败", err);
+        }
+        if (seq !== requestSeq) return;
+      }
       const addedAt: Record<string, number> = {};
       for (const item of items) {
         const at = Date.parse(item.addedAt);

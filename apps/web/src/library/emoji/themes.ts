@@ -14,7 +14,7 @@ import { registerHandbookThemes } from "./handbook";
 import { BUILTIN_ASSETS, BUILTIN_THEME_STATS } from "./manifest.generated";
 import { getExtraThemes, removeExtraTheme } from "./registry";
 import { installedCatalogThemes } from "../installedCatalog";
-import { listCatalogThemes } from "./handbookCatalog";
+import { listCatalogThemes, loadCatalogThemes } from "./handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./store";
 import type { DownloadPackSeed, EmojiAsset, EmojiAssetSeed, EmojiTheme } from "./types";
 
@@ -315,6 +315,8 @@ export function assetOfId(id: string | null): EmojiAsset | null {
     const hit = theme.assets.find((asset) => asset.id === id);
     if (hit) return hit;
   }
+  // 目录数据按需加载：还没加载时先触发，下一次反查即可命中
+  void loadCatalogThemes().catch(() => undefined);
   return null;
 }
 
@@ -349,6 +351,8 @@ export function assetOfFileId(fileId: string | null | undefined): EmojiAsset | n
     const hit = theme.assets.find((asset) => emojiFileIdOf(asset.id) === fileId);
     if (hit) return hit;
   }
+  // 同上：目录尚未加载时触发一次，后续重试即可命中
+  void loadCatalogThemes().catch(() => undefined);
   return null;
 }
 
