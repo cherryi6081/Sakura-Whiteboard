@@ -37,12 +37,26 @@ const CATALOG_EMOJI_SLUGS = new Set([
   "love-death",
   "newjeans",
   "hyaluronic-duck",
+  // 2026-12-09 从 12-7 补导入的十二个表情包
+  "normal-life-badduk-2",
+  "teeny-tiny-mini-kedaengee-2",
+  "the-quirky-seal",
+  "hamster-dazzling-moves",
+  "teeny-tiny-hamster",
+  "alien-or-cat",
+  "hello-frog-7",
+  "potato-puppy-gamja-2",
+  "the-little-cat-salon",
+  "moving-ddiringguri",
+  "tuktakpotato-2",
+  "esther-bunny-little",
 ]);
 
 const HANDBOOK_THEME_SLUGS = new Set<string>([
   ...BUILTIN_HANDBOOK_SLUGS,
   ...HANDBOOK_THEMES.map((seed) => seed.slug),
   // 2026-11-29 / 2026-12-01 导入的目录项：添加后同样落在画板侧栏的「手账素材」下
+  // 2026-12-09 从「素材在这里」导入的十八个白边素材包未列入表情包白名单，同样归入手账素材
   ...CATALOG_THEMES.map((seed) => seed.slug).filter((slug) => !CATALOG_EMOJI_SLUGS.has(slug)),
 ]);
 
