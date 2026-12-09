@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { BOARD_CAPACITY } from '@whiteboard/shared';
-import { BOARDS_CAPACITY, isPinned, matchesBoardTitle, sortBoards, type PinnableBoard } from './boardList';
+import { BOARD_CAPACITY, PUBLIC_BOARD_ID } from '@whiteboard/shared';
+import {
+  BOARDS_CAPACITY,
+  guestBoardCards,
+  isPinned,
+  matchesBoardTitle,
+  sortBoards,
+  type PinnableBoard,
+} from './boardList';
 
 const board = (id: string, lastEditedAt: string, extra: Partial<PinnableBoard> = {}): PinnableBoard => ({
   id,
@@ -90,5 +97,32 @@ describe('容量', () => {
   it('一页 12 张（4 列 × 3 行），不做翻页，且与共享常量同源', () => {
     expect(BOARDS_CAPACITY).toBe(12);
     expect(BOARDS_CAPACITY).toBe(BOARD_CAPACITY);
+  });
+});
+
+describe('guestBoardCards（未登录至多一张）', () => {
+  const draft = { id: 'guest-draft-1', title: '我的草稿板', lastEditedAt: '2026-11-10T00:00:00.000Z' };
+
+  it('只返回游客自己的草稿板，且未置顶', () => {
+    expect(guestBoardCards({ draft })).toEqual([{ ...draft, pinned: false }]);
+  });
+
+  it('接口没有草稿板时返回空列表，不拿公共沙盒顶位', () => {
+    expect(guestBoardCards()).toEqual([]);
+    expect(guestBoardCards({ draft: null })).toEqual([]);
+  });
+
+  it('即使数据源偷偷带上 publicBoard，列表也只有一张草稿板', () => {
+    const polluted = {
+      draft,
+      publicBoard: { id: PUBLIC_BOARD_ID, title: '公共临时板', lastEditedAt: draft.lastEditedAt },
+    };
+    const cards = guestBoardCards(polluted as Parameters<typeof guestBoardCards>[0]);
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.id).toBe(draft.id);
+  });
+
+  it('公共沙盒 id 不会被当成草稿板展示', () => {
+    expect(guestBoardCards({ draft: { ...draft, id: PUBLIC_BOARD_ID } })).toEqual([]);
   });
 });

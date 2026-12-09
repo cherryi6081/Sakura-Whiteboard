@@ -37,7 +37,7 @@ import { BatchSelectionBar } from "./BatchSelectionBar";
 import { BatchTrashDialog } from "./BatchTrashDialog";
 import { BoardCardMenu, type BoardMenuTarget } from "./BoardCardMenu";
 import type { MenuAnchor } from "./boardMenu";
-import { BOARDS_CAPACITY, isPinned, matchesBoardTitle, sortBoards } from "./boardList";
+import { BOARDS_CAPACITY, guestBoardCards, isPinned, matchesBoardTitle, sortBoards } from "./boardList";
 import { boardsLayout, pinTargets, rangeIds, selectionState, trashTargets, type SelectableCard } from "./selection";
 import { dropIndex, moveItem, neighborsAt, splitGroups } from "./sortOrder";
 import { edgeScrollStep } from "./autoScroll";
@@ -63,7 +63,7 @@ import { DialogClose } from "../ui/DialogClose";
 import { UserMark } from "../ui/UserMark";
 import sakuraMark from "../assets/sakura-mark.png";
 import type { SpaceSummary } from "@whiteboard/shared";
-import { LIMITS, PUBLIC_BOARD_ID, PUBLIC_BOARD_TITLE } from "@whiteboard/shared";
+import { LIMITS, PUBLIC_BOARD_ID } from "@whiteboard/shared";
 import { fetchSpaces } from "./spaceApi";
 import { SpaceSwitcher } from "./SpaceSwitcher";
 import { NotificationBell } from "../notifications/NotificationBell";
@@ -72,7 +72,8 @@ import { SpaceSettings } from "./SpaceSettings";
 /**
  * 我的白板列表（视觉方案 §4.2）。
  *
- * - 登录用户：`GET /api/boards`（置顶优先，其次最近编辑倒序），按页拉全，不限数量；游客 401 → 只展示公共临时板 `pub_temp_001`。
+ * - 登录用户：`GET /api/boards`（置顶优先，其次最近编辑倒序），按页拉全，不限数量；
+ *   游客 401 → 列表只有自己的那块草稿板，公共演示沙盒改为页面上的一处文字入口。
  * - 背景 A：天空渐变前四档在 420px 内淡回 `--bg`，右上角一枝樱花；<700px 隐藏枝条。
  * - 卡片缩略图来自进板首帧快照（IndexedDB `wb-cache/thumbs`），没有快照时回退线稿图标。
  * - 骨架与真实卡片同盒模型（16:10 缩略图 / 22px 标题行 / 24px 元信息行）；
@@ -103,7 +104,7 @@ type CardModel = {
   badgeTone: "role" | "readonly" | "guest" | "member";
   role: string;
   guest?: boolean;
-  /** 公共临时板：唯一一张游客卡片，不能删除/置顶/改名，只能进入或用页头"清空" */
+  /** 游客卡片：不提供改名/置顶/删除等单板操作，只能进入（公共演示沙盒已改为文字入口） */
   publicBoard?: boolean;
   /** 团队空间：这块板是不是我创建的 */
   isOwn?: boolean;
@@ -171,47 +172,19 @@ async function startBoardOriginLogin(): Promise<void> {
 }
 
 /**
- * 游客视图：自己的一块草稿板 + 公共演示沙盒（`publicBoard`）。
+ * 游客视图的列表卡片：至多一张——自己的草稿板。
  *
  * 草稿板由服务端按签名 `wb_gid` 惰性创建，列表从 `/api/guest/boards` 读取；
- * 本机 `localStorage` 的"最近打开"不再参与游客列表。
+ * 公共演示沙盒既不再作为卡片出现，也不会在接口失败时顶替成列表项。
+ * 「至多一张」的口径由 `guestBoardCards()` 统一兜底，见 boardList.ts。
  */
-function guestBoardItems(source?: {
-  draft?: RecentBoard | null;
-  publicBoard?: { id: string; title: string; lastEditedAt?: string } | null;
-}): RecentBoard[] {
-  if (!source) {
-    // 接口失败 / 身份未知时的兜底：至少保留公共演示沙盒入口，不把游客困在空列表
-    return [
-      {
-        id: PUBLIC_BOARD_ID,
-        title: PUBLIC_BOARD_TITLE,
-        lastEditedAt: new Date().toISOString(),
-        pinned: false,
-      },
-    ];
-  }
-  const items: RecentBoard[] = [];
-  if (source.draft) items.push({ ...source.draft, pinned: false });
-  if (source.publicBoard) {
-    items.push({
-      id: source.publicBoard.id,
-      title: source.publicBoard.title,
-      lastEditedAt: source.publicBoard.lastEditedAt ?? new Date().toISOString(),
-      pinned: false,
-    });
-  }
-  return items;
-}
-
-/** 读取当前游客的草稿板列表；失败时回退到公共演示沙盒。 */
 async function loadGuestBoardItems(): Promise<RecentBoard[]> {
   const result = await fetchGuestBoards();
-  if (!result.ok) return guestBoardItems();
+  // 接口失败：保留空列表，页面上的「进入公共演示沙盒」文字入口仍然可用
+  if (!result.ok) return guestBoardCards();
   const draft = result.data.boards[0];
-  return guestBoardItems({
+  return guestBoardCards({
     draft: draft ? { id: draft.id, title: draft.title, lastEditedAt: draft.lastEditedAt } : null,
-    publicBoard: result.data.publicBoard,
   });
 }
 /** 700 以下交给 CSS 单列滚动，不再按宽度均分 */
@@ -595,7 +568,7 @@ export function BoardsPage() {
     setActiveOwner(GUEST_OWNER);
     setOwner(GUEST_OWNER);
     // 先给出兜底视图，再异步换成服务端草稿板，避免退出瞬间读上一账号的列表
-    setView({ kind: "guest", items: guestBoardItems() });
+    setView({ kind: "guest", items: guestBoardCards() });
     void loadGuestBoardItems().then((items) => {
       setView((current) => (current.kind === "guest" ? { ...current, items } : current));
     });
@@ -777,7 +750,7 @@ export function BoardsPage() {
           isOwn: item.isOwn,
           thumbnailUrl: item.thumbnailUrl,
         }))
-      // 游客列表：草稿板在前、公共演示沙盒在后；搜索只做本地过滤，不按时间重排
+      // 游客列表：至多一张草稿板（`guestBoardCards` 已兜底）；搜索只做本地过滤，不按时间重排
       : view.items
           .filter((item) => matchesBoardTitle(item.title, query))
           .map((item) => ({
@@ -785,11 +758,11 @@ export function BoardsPage() {
             title: item.title,
             lastEditedAt: item.lastEditedAt,
             pinned: false,
-            badge: item.id === PUBLIC_BOARD_ID ? "公共板" : "草稿板",
+            badge: "草稿板",
             badgeTone: "guest",
             role: "editor",
             guest: true,
-            // 游客卡片不提供改名/置顶/删除等单板操作
+            // 游客卡片不提供改名/置顶/删除等单板操作（沿用 publicBoard 标记走同一条禁用分支）
             publicBoard: true,
           }));
 
@@ -824,7 +797,7 @@ export function BoardsPage() {
     setExpandedRounds(0);
   }, [currentSpace?.id]);
   const selectedCount = cards.filter((card) => selected.has(card.id)).length;
-  // 游客只有一块公共板，没有"删除/置顶/改名"这类单板操作，批量选择也关掉；
+  // 游客只有一块草稿板，没有"删除/置顶/改名"这类单板操作，批量选择也关掉；
   // 已归档视图是列表整理视图，不提供批量操作
   const isSelectable = view.kind === "user" && !readOnly && !showArchived;
   // 搜索生效时禁止拖拽重排：不能在过滤后的子集上写 rank；已归档视图同样禁止排序
@@ -2221,6 +2194,20 @@ export function BoardsPage() {
             </div>
           </div>
         )}
+
+        {/* 公共演示沙盒：不再占列表卡片，只在游客视图保留这一处文字入口 */}
+        {isGuest ? (
+          <p className="wb-boards__sandbox">
+            <a
+              className="wb-link"
+              href={boardHref(PUBLIC_BOARD_ID, currentListHref())}
+              data-testid="boards-public-sandbox"
+            >
+              进入公共演示沙盒
+            </a>
+            <span className="wb-caption">所有人共用的一块板，内容公开；你的草稿板仍只属于本浏览器。</span>
+          </p>
+        ) : null}
 
         {createError ? (
           <div className="wb-inline-note wb-inline-note--danger" style={{ marginTop: "var(--space-4)" }} role="alert">

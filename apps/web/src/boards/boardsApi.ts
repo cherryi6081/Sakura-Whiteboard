@@ -57,9 +57,9 @@ export function fetchBoards(
 export const BOARDS_PAGE_SIZE = 50;
 
 export type GuestBoardList = {
-  /** 当前游客自己的草稿板（最多一块） */
+  /** 当前游客自己的草稿板（最多一块，列表唯一展示来源） */
   boards: { id: string; title: string; lastEditedAt: string; role?: string; public?: boolean }[];
-  /** 公共演示沙盒（不归任何游客，单独展示） */
+  /** 公共演示沙盒：仅作页面文字入口跳转，不渲染成列表卡片 */
   publicBoard: { id: string; title: string; lastEditedAt?: string };
 };
 
