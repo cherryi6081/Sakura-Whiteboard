@@ -878,15 +878,6 @@ export const CATALOG_CONFIG: Record<string, CatalogConfig> = {
     tags: ["小图标", "彩色", "黑透", "手账", "点缀"],
   },
 
-  "watermark-doodles": {
-    label: "白线水印小图",
-    short: "水印",
-    guide: "白线勾画的小图与花纹：适合底纹、水印和页边装饰。",
-    guideLong:
-      "白色线稿的小图与花纹，含蝴蝶结、兔子、猫咪、星星、云朵和花环。适合做底纹、水印、页边装饰和拼贴点缀；线条细腻，大面积铺也不会抢主图。",
-    tags: ["水印", "白线", "花纹", "底纹", "手账"],
-  },
-
   "sweet-pastel-doodles": {
     label: "甜の粉彩涂鸦",
     short: "甜の",

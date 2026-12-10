@@ -106,7 +106,6 @@ export const LIBRARY_CATALOG_SLUGS = [
   'timo-cream-doodles',
   'tsuki-white-border',
   'chestnut-mini-icons',
-  'watermark-doodles',
   'sweet-pastel-doodles',
   'sweet-white-border',
   'cinnamoroll-white-border',
