@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { cachedThumbUrl, originalUrlOf, thumbUrlOf } from "./assets";
+import { cachedThumbUrl, detailThumbOf, originalUrlOf, thumbUrlOf, type DetailThumb } from "./assets";
 import { gifPlayback, type PlaybackHandle } from "./playback";
 import type { EmojiAsset } from "./types";
 
@@ -153,7 +153,57 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
   }, [assetKey, animated, eager]);
 
   // 动图原图也要和素材对齐，避免切换素材时先显示上一张 GIF
-  return { url: liveUrl ?? thumbUrl, holderRef };
+  return { url: liveUrl ?? thumbUrl, thumbUrl, liveUrl, holderRef };
+}
+
+/** 包详情素材格的内容取景：按内容包围盒裁掉透明留白，再等比铺到格子的固定比例。 */
+export function useEmojiDetailThumb(asset: EmojiAsset): {
+  thumb: DetailThumb | null;
+  setHolder: (node: HTMLSpanElement | null) => void;
+} {
+  const assetKey = `${asset.id}:${asset.hash}`;
+  const [state, setState] = useState<{ key: string; thumb: DetailThumb | null } | null>(null);
+  const [holder, setHolder] = useState<HTMLSpanElement | null>(null);
+  const [visible, setVisible] = useState(false);
+  const assetRef = useRef(asset);
+  assetRef.current = asset;
+
+  // 和缩略图一样只处理看得到的格子，避免一开包就解码整包原图。
+  useEffect(() => {
+    if (!holder || visible) return undefined;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "180px" },
+    );
+    observer.observe(holder);
+    return () => observer.disconnect();
+  }, [holder, visible]);
+
+  useEffect(() => {
+    if (!visible) return undefined;
+    let alive = true;
+    void detailThumbOf(assetRef.current)
+      .then((thumb) => {
+        if (alive) setState({ key: assetKey, thumb });
+      })
+      .catch(() => {
+        if (alive) setState({ key: assetKey, thumb: null });
+      });
+    return () => {
+      alive = false;
+    };
+  }, [assetKey, visible]);
+
+  return { thumb: state?.key === assetKey ? state.thumb : null, setHolder };
 }
 
 /** 详情大图：GIF 直接播放原动图；页面隐藏时卸下 src，避免后台继续解码 */

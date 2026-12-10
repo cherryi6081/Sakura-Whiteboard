@@ -99,7 +99,11 @@ export async function deleteAssets(ids: string[]): Promise<void> {
     const tx = db.transaction([ORIGINALS, THUMBS], "readwrite");
     for (const storeName of [ORIGINALS, THUMBS]) {
       const store = tx.objectStore(storeName);
-      for (const id of ids) store.delete(id);
+      for (const id of ids) {
+        store.delete(id);
+        // 包详情的内容归一化缩略图挂在 thumbs 里，随素材一起清掉
+        if (storeName === THUMBS) store.delete(`fit:${id}`);
+      }
     }
     await new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();

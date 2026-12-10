@@ -117,6 +117,165 @@ export async function createThumbBlob(source: Blob): Promise<Blob> {
   }
 }
 
+/**
+ * 包详情素材格的内容取景（相对格子的百分比）。
+ *
+ * 只作用于包详情网格：封面 2×2 拼贴、侧栏和下载页仍用原来的等比包含，
+ * 避免一张图被两种取景口径同时影响。
+ */
+export type DetailFrame = {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+};
+
+/** 归一化缩略图：正方形 256px，内容已按包围盒铺到固定比例 */
+export type DetailThumb = {
+  url: string;
+  /** 动图切回原图播放时，用同一套取景保持位置和大小不跳；静态缩略图不需要 */
+  frame?: DetailFrame;
+};
+
+/** 归一化后内容长边占格子的比例（80%–85% 之间取中） */
+const DETAIL_CONTENT_FILL = 0.84;
+/** 两个方向都基本贴边时没有透明留白可裁，保持原样等比包含 */
+const DETAIL_TRIM_MIN = 0.97;
+/** 防止低分辨率小图被放大到失真：内容长边最多按原始像素的 3 倍显示 */
+const DETAIL_MAX_UPSCALE = 3;
+/** 估算格子在屏幕上的边长（9 列网格的常见宽度，仅用于放大上限） */
+const DETAIL_REF_CELL = 140;
+const DETAIL_ALPHA_MIN = 8;
+/** 归一化缩略图边长：格子约 137px，2x 屏下仍够清晰 */
+const DETAIL_THUMB_SIZE = 256;
+
+const detailThumbs = new Map<string, Promise<DetailThumb | null>>();
+
+/** 生成/读取包详情用的归一化缩略图；满幅出血素材返回 null 表示沿用原样。 */
+export function detailThumbOf(asset: EmojiAsset): Promise<DetailThumb | null> {
+  const key = thumbCacheKey(asset);
+  const cached = detailThumbs.get(key);
+  if (cached) return cached;
+
+  const job = withThumbSlot(async () => {
+    // 动图不落缓存：需要从头算包围盒，切回原图播放时才能对上取景。
+    const stored = asset.animated ? null : await getThumb(`fit:${key}`);
+    if (stored && stored.size > 0) {
+      return { url: URL.createObjectURL(stored) };
+    }
+    const bitmap = await createImageBitmap(await originalBlobOf(asset));
+    try {
+      const fit = measureDetailFit(bitmap);
+      if (!fit) return null;
+      const canvas = document.createElement("canvas");
+      canvas.width = DETAIL_THUMB_SIZE;
+      canvas.height = DETAIL_THUMB_SIZE;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return null;
+      ctx.drawImage(
+        bitmap,
+        fit.sx,
+        fit.sy,
+        fit.sw,
+        fit.sh,
+        (DETAIL_THUMB_SIZE - fit.dw) / 2,
+        (DETAIL_THUMB_SIZE - fit.dh) / 2,
+        fit.dw,
+        fit.dh,
+      );
+      const blob = await new Promise<Blob | null>((resolve) => {
+        canvas.toBlob(resolve, "image/webp", 0.92);
+      });
+      if (!blob || blob.size === 0) return null;
+      if (!asset.animated) await putThumb(`fit:${key}`, blob);
+      return { url: URL.createObjectURL(blob), frame: fit.frame };
+    } finally {
+      bitmap.close?.();
+    }
+  }).catch((err) => {
+    console.warn("[emoji] 素材取景归一化失败，回退等比包含", asset.id, err);
+    return null;
+  });
+  detailThumbs.set(key, job);
+  return job;
+}
+
+/**
+ * 扫 alpha 找内容包围盒，并算出缩略图里内容的位置。
+ * 内容贴边（背景/纸张/文字版式）时返回 null，保持原图满幅。
+ */
+function measureDetailFit(
+  bitmap: ImageBitmap,
+): { sx: number; sy: number; sw: number; sh: number; dw: number; dh: number; frame: DetailFrame } | null {
+  const iw = bitmap.width;
+  const ih = bitmap.height;
+  if (!iw || !ih) return null;
+
+  // 缩小到 320px 内扫 alpha，既能保住小线稿的包围盒精度，又不用扫原图像素。
+  const scan = Math.min(1, 320 / Math.max(iw, ih));
+  const w = Math.max(1, Math.round(iw * scan));
+  const h = Math.max(1, Math.round(ih * scan));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+  ctx.drawImage(bitmap, 0, 0, w, h);
+  const data = ctx.getImageData(0, 0, w, h).data;
+
+  let minX = w;
+  let minY = h;
+  let maxX = -1;
+  let maxY = -1;
+  for (let y = 0; y < h; y += 1) {
+    for (let x = 0; x < w; x += 1) {
+      if (data[(y * w + x) * 4 + 3] > DETAIL_ALPHA_MIN) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  if (maxX < minX || maxY < minY) return null;
+
+  const bx = minX / w;
+  const by = minY / h;
+  const bw = (maxX - minX + 1) / w;
+  const bh = (maxY - minY + 1) / h;
+  // 满幅出血（背景/纸张/文字版式）：没有留白可归一化，保持原样。
+  if (bw >= DETAIL_TRIM_MIN && bh >= DETAIL_TRIM_MIN) return null;
+
+  const sx = bx * iw;
+  const sy = by * ih;
+  const sw = bw * iw;
+  const sh = bh * ih;
+  const contentLong = Math.max(sw, sh);
+  // 内容太小的图不无限放大，否则线稿/水印会糊成一片。
+  const fill = Math.min(DETAIL_CONTENT_FILL, (DETAIL_MAX_UPSCALE * contentLong) / DETAIL_REF_CELL);
+  const scale = (fill * DETAIL_THUMB_SIZE) / contentLong;
+  const dw = sw * scale;
+  const dh = sh * scale;
+
+  // 动图切回原始大图时，用同样的比例把内容放到格子中央。
+  const rw = (fill * iw) / contentLong;
+  const rh = (fill * ih) / contentLong;
+  return {
+    sx,
+    sy,
+    sw,
+    sh,
+    dw,
+    dh,
+    frame: {
+      left: Number((((1 - bw * rw) / 2 - bx * rw) * 100).toFixed(3)),
+      top: Number((((1 - bh * rh) / 2 - by * rh) * 100).toFixed(3)),
+      width: Number((rw * 100).toFixed(3)),
+      height: Number((rh * 100).toFixed(3)),
+    },
+  };
+}
+
 export async function thumbUrlOf(asset: EmojiAsset): Promise<string> {
   const key = thumbCacheKey(asset);
   const cached = thumbUrls.get(key);

@@ -1343,6 +1343,14 @@
   object-fit: contain;
 }
 
+/* 内容包围盒归一化：按实际内容的透明边界等比铺到格子中央，
+   只裁掉透明留白、不裁内容；满幅出血的素材不加这个类。 */
+.wb-libpage__thumb img.wb-libpage__thumbnorm {
+  position: absolute;
+  max-width: none;
+  max-height: none;
+}
+
 /* 深色底衬：只影响该包（data-backing 挂在包卡 / 详情封面上），
    不跟整页主题走。深色素材切到深色底衬能看清轮廓，浅色素材切回浅色。 */
 [data-backing="dark"] .wb-libpage__cell,

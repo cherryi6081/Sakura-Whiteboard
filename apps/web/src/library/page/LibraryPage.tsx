@@ -31,7 +31,7 @@ import { loadCatalogThemes } from "../emoji/handbookCatalog";
 import { CATALOG_INDEX } from "../emoji/handbookCatalog.index.generated";
 import { registerCatalogSearch } from "../emoji/catalogSearchIndex";
 import { subscribeExtraThemes } from "../emoji/registry";
-import { useEmojiOriginal, useEmojiThumb } from "../emoji/useEmojiThumb";
+import { useEmojiDetailThumb, useEmojiOriginal, useEmojiThumb } from "../emoji/useEmojiThumb";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
 import { TEMPLATES } from "../templates";
 import { COMPONENTS } from "../components";
@@ -651,7 +651,20 @@ function AssetTile({
   onOpen: () => void;
   onDownload: () => void;
 }) {
-  const { url, holderRef } = useEmojiThumb(asset);
+  const { url, liveUrl, holderRef } = useEmojiThumb(asset);
+  const detail = useEmojiDetailThumb(asset);
+  // 缩略图与内容取景共用同一个可见性观察点
+  const setThumbRef = useCallback(
+    (node: HTMLSpanElement | null) => {
+      holderRef.current = node;
+      detail.setHolder(node);
+    },
+    [holderRef, detail.setHolder],
+  );
+  // 动图播放原图时沿用同一套取景；静态图直接用归一化后的缩略图。
+  const live = asset.animated ? liveUrl : null;
+  const src = live ?? detail.thumb?.url ?? url;
+  const frame = live && detail.thumb?.frame ? detail.thumb.frame : null;
   return (
     <div className={`wb-libpage__tile${active ? " is-on" : ""}`}>
       <button
@@ -661,8 +674,27 @@ function AssetTile({
         aria-label={`预览 ${asset.name}`}
         onClick={onOpen}
       >
-        <span className="wb-libpage__thumb" ref={holderRef}>
-          {url ? <img src={url} alt="" draggable={false} /> : <span className="wb-libpage__tilesk" />}
+        <span className="wb-libpage__thumb" ref={setThumbRef}>
+          {src ? (
+            <img
+              src={src}
+              alt=""
+              draggable={false}
+              className={frame ? "wb-libpage__thumbnorm" : undefined}
+              style={
+                frame
+                  ? {
+                      left: `${frame.left}%`,
+                      top: `${frame.top}%`,
+                      width: `${frame.width}%`,
+                      height: `${frame.height}%`,
+                    }
+                  : undefined
+              }
+            />
+          ) : (
+            <span className="wb-libpage__tilesk" />
+          )}
         </span>
         {asset.animated ? <span className="wb-libpage__gif">GIF</span> : null}
         <span className="wb-libpage__tilelabel">{asset.shortName}</span>
