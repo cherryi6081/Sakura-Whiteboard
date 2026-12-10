@@ -40,14 +40,18 @@ import { deferAfterPaint } from "../../ui/deferAfterPaint";
 import {
   buildIndexPacks,
   buildPacks,
+  buildTemplatePacks,
   countPacks,
   filterPacks,
   isBoardReturnPath,
   isNewPack,
+  templatePackExtras,
+  withTemplatePackExtras,
   type LibraryPack,
   type PackItem,
   type PackScope,
   type PackSort,
+  type TemplatePackExtras,
 } from "./libraryPageModel";
 import {
   addInstalledCatalogTheme,
@@ -75,7 +79,10 @@ type ViewMode = "catalog" | "favorites" | "mine";
 /** 素材类型：主题包的三种分类 + 字体素材 */
 type Scope = PackScope | "font";
 
+/** 包内素材与「加载更多」的分页步长 */
 const PAGE_SIZE = 45;
+/** 首屏卡片数：45 × 4 张封面的一次性布局/解码是首屏第二梯队开销，先只出 24 张 */
+const INITIAL_CARDS = 24;
 
 const VIEWS: Array<{ id: ViewMode; label: string }> = [
   { id: "catalog", label: "素材册" },
@@ -234,6 +241,8 @@ function CatalogCoverAsset({ asset, src }: { asset: EmojiAsset; src: string }) {
         <img
           src={src}
           alt=""
+          width={128}
+          height={128}
           loading="lazy"
           decoding="async"
           draggable={false}
@@ -251,19 +260,27 @@ function CoverAsset({ asset }: { asset: EmojiAsset }) {
 }
 
 function PackCover({ pack }: { pack: LibraryPack }) {
-  const items = pack.coverItems;
   const assets = pack.coverAssets;
+  // 模板封面是补全阶段生成的 data URL；还没补全时先占位，避免在 render 里现算 SVG
+  const urls = pack.coverUrls;
   return (
     <>
       {Array.from({ length: 4 }, (_, index) => {
         if (pack.kind === "template") {
-          if (!items.length) {
+          if (!urls?.length) {
             return <span className="wb-libpage__cell" key={index}><span className="wb-libpage__ph" /></span>;
           }
           return (
             <span className="wb-libpage__cell" key={index}>
               <span className="wb-libpage__cellinner">
-                <img src={templateSvgDataUrl(items[index % items.length])} alt="" loading="lazy" />
+                <img
+                  src={urls[index % urls.length]}
+                  alt=""
+                  width={128}
+                  height={128}
+                  loading="lazy"
+                  decoding="async"
+                />
               </span>
             </span>
           );
@@ -854,7 +871,7 @@ export function LibraryPage({ from, initialScope }: Props) {
   const [activePackId, setActivePackId] = useState<string | null>(null);
   const [activeFontId, setActiveFontId] = useState<string | null>(null);
   const [visibleAssets, setVisibleAssets] = useState(PAGE_SIZE);
-  const [visibleCards, setVisibleCards] = useState(PAGE_SIZE);
+  const [visibleCards, setVisibleCards] = useState(INITIAL_CARDS);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [busySlug, setBusySlug] = useState<string | null>(null);
   const [removeBusy, setRemoveBusy] = useState<string | null>(null);
@@ -933,10 +950,98 @@ export function LibraryPage({ from, initialScope }: Props) {
   }, []);
 
   const catalogPacks = useMemo(() => {
-    if (catalogFull) return buildPacks(catalogFull, TEMPLATES, COMPONENTS);
-    if (catalogIndex) return buildIndexPacks(catalogIndex, TEMPLATES, COMPONENTS);
+    if (catalogFull) return buildPacks(catalogFull, []);
+    if (catalogIndex) return buildIndexPacks(catalogIndex, []);
     return [];
   }, [catalogFull, catalogIndex]);
+
+  /** 模板包摘要先建好（不含 SVG / 字节），封面与体积在首帧后分批补全 */
+  const templatePacks = useMemo(() => buildTemplatePacks(TEMPLATES, COMPONENTS), []);
+  const [templateExtras, setTemplateExtras] = useState<Record<string, TemplatePackExtras>>({});
+
+  const templatePackViews = useMemo(
+    () =>
+      templatePacks.map((pack) => {
+        const extras = templateExtras[pack.id];
+        return extras ? withTemplatePackExtras(pack, extras) : pack;
+      }),
+    [templatePacks, templateExtras],
+  );
+
+  // 26 个模板包、146 条模板的 SVG 预览与体积是首屏最贵的一次性开销；
+  // 等 FCP 记录后，每次空闲只补一个包，补全本身不会形成长任务，也不会在点击时现算。
+  useEffect(() => {
+    if (!templatePacks.length) return;
+    let cancelled = false;
+    const pending = [...templatePacks];
+    const collected: Record<string, TemplatePackExtras> = {};
+    let idleId: number | null = null;
+    let timer: number | null = null;
+    let observer: PerformanceObserver | null = null;
+    let started = false;
+    let fallback: number | null = null;
+
+    const schedule = (task: () => void) => {
+      if (cancelled) return;
+      if (typeof window.requestIdleCallback === "function") {
+        idleId = window.requestIdleCallback(task, { timeout: 1500 });
+        return;
+      }
+      timer = window.setTimeout(task, 16);
+    };
+
+    const pump = () => {
+      if (cancelled) return;
+      // 单包渲染只有几毫秒（本机噪声下也不超过几十毫秒），不会形成新的长任务
+      const pack = pending.shift();
+      if (pack) collected[pack.id] = templatePackExtras(pack);
+      if (pending.length) {
+        schedule(pump);
+        return;
+      }
+      if (pack) setTemplateExtras((prev) => ({ ...prev, ...collected }));
+    };
+
+    // 不能只等「任意一次绘制」：首帧前的空闲窗口也可能回调，会把补全带回首屏关键路径
+    const start = () => {
+      if (started || cancelled) return;
+      started = true;
+      observer?.disconnect();
+      observer = null;
+      if (fallback !== null) {
+        window.clearTimeout(fallback);
+        fallback = null;
+      }
+      schedule(pump);
+    };
+
+    try {
+      if (performance.getEntriesByName("first-contentful-paint").length) {
+        start();
+      } else {
+        observer = new PerformanceObserver((list) => {
+          if (list.getEntries().some((entry) => entry.name === "first-contentful-paint")) start();
+        });
+        observer.observe({ type: "paint", buffered: true });
+      }
+    } catch {
+      start();
+    }
+    if (!started) fallback = window.setTimeout(start, 2000);
+
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      if (fallback !== null) window.clearTimeout(fallback);
+      if (idleId !== null) window.cancelIdleCallback(idleId);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [templatePacks]);
+
+  const allCatalogPacks = useMemo(
+    () => [...catalogPacks, ...templatePackViews],
+    [catalogPacks, templatePackViews],
+  );
   const importedPacks = useMemo(() => buildPacks(importedThemes, []), [importedThemes]);
 
   /** 服务端公开包 → 页面包；图片地址与作者、添加次数都以服务端返回为准 */
@@ -990,22 +1095,22 @@ export function LibraryPage({ from, initialScope }: Props) {
 
   const favoritePacks = useMemo(
     () =>
-      [...catalogPacks, ...publishedPacks].filter(
+      [...allCatalogPacks, ...publishedPacks].filter(
         (pack) => pack.slug && installedSlugs.has(pack.slug),
       ),
-    [catalogPacks, publishedPacks, installedSlugs],
+    [allCatalogPacks, publishedPacks, installedSlugs],
   );
 
   const allPacks = useMemo(
-    () => [...catalogPacks, ...publishedPacks, ...myPacks],
-    [catalogPacks, publishedPacks, myPacks],
+    () => [...allCatalogPacks, ...publishedPacks, ...myPacks],
+    [allCatalogPacks, publishedPacks, myPacks],
   );
 
   const viewPacks = useMemo(() => {
     if (view === "favorites") return favoritePacks;
     if (view === "mine") return myPacks;
-    return [...catalogPacks, ...publicPublishedPacks];
-  }, [view, catalogPacks, publicPublishedPacks, favoritePacks, myPacks]);
+    return [...allCatalogPacks, ...publicPublishedPacks];
+  }, [view, allCatalogPacks, publicPublishedPacks, favoritePacks, myPacks]);
 
   const activePack = useMemo(
     () => allPacks.find((pack) => pack.id === activePackId) ?? null,
@@ -1070,7 +1175,7 @@ export function LibraryPage({ from, initialScope }: Props) {
   const totalSizeMB = useMemo(() => (totalBytes / 1024 / 1024).toFixed(1), [totalBytes]);
 
   const viewCounts: Record<ViewMode, number> = {
-    catalog: catalogPacks.length + publicPublishedPacks.length,
+    catalog: allCatalogPacks.length + publicPublishedPacks.length,
     favorites: favoritePacks.length,
     mine: myPacks.length,
   };
@@ -1084,7 +1189,7 @@ export function LibraryPage({ from, initialScope }: Props) {
 
   useEffect(() => {
     setVisibleAssets(PAGE_SIZE);
-    setVisibleCards(PAGE_SIZE);
+    setVisibleCards(INITIAL_CARDS);
   }, [activePackId, query, scope, sort, view]);
 
   useEffect(() => {
@@ -1175,6 +1280,13 @@ export function LibraryPage({ from, initialScope }: Props) {
       setSelectedId(null);
       window.scrollTo({ top: 0, behavior: "smooth" });
       if (pack.origin === "catalog" && !pack.assets.length) void loadCatalogDetail();
+      // 空闲补全还没轮到这个包时，打开详情只补这一个包（约几毫秒），
+      // 详情里的封面与体积不必在 render / 插入路径上现算
+      if (pack.kind === "template" && !pack.coverUrls) {
+        setTemplateExtras((prev) =>
+          prev[pack.id] ? prev : { ...prev, [pack.id]: templatePackExtras(pack) },
+        );
+      }
     },
     [loadCatalogDetail],
   );

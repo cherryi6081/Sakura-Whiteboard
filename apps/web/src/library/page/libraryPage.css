@@ -686,6 +686,9 @@
   border: 1px solid var(--line-soft);
   border-radius: var(--radius-lg);
   background: var(--surface-raised);
+  /* 屏外卡片跳过布局与绘制：首屏 24 张的封面解码不再被后面的卡片拖慢 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 300px;
   transition:
     border-color var(--dur-base) var(--ease-standard),
     box-shadow var(--dur-base) var(--ease-standard);
@@ -722,6 +725,8 @@
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
+  /* 封面来源是 128px 方形缩略图；先占住 1:1，图片解码前后不改变格子尺寸 */
+  aspect-ratio: 1 / 1;
   /* 有色的纸底（见 --lib-thumb-bg），不再用透明棋盘；深色底衬由
      包卡 / 详情封面上的 [data-backing="dark"] 切换（见下方）。 */
   background: var(--lib-thumb-bg);

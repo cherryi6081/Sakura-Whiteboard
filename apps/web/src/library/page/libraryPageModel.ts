@@ -10,7 +10,7 @@ import type { CatalogPackIndex } from "../emoji/handbookCatalog.index.generated"
 import type { EmojiAsset, EmojiTheme, PackAssetSeed } from "../emoji/types";
 import type { Graphic, Template, TemplateCat } from "../templates";
 import type { Component } from "../components";
-import { templateBytes } from "../templates/files";
+import { templateBytes, templateSvgDataUrl } from "../templates/files";
 
 export type PackKind = "emoji" | "sticker" | "template";
 export type PackScope = "all" | PackKind;
@@ -60,6 +60,8 @@ export type LibraryPack = {
   /** 封面拼贴取前四张；不足时由渲染层循环补齐 */
   coverAssets: EmojiAsset[];
   coverItems: PackItem[];
+  /** 模板包封面 URL：摘要阶段没有，补全后才生成；渲染层据此跳过现算 */
+  coverUrls?: string[];
   /** 授权、来源与归属声明 */
   license: string;
   source: string;
@@ -122,13 +124,18 @@ function themePack(theme: EmojiTheme): LibraryPack {
   };
 }
 
+/**
+ * 模板包摘要：只给列表渲染需要的名称 / 条目数 / 格式，不生成 SVG 与体积。
+ *
+ * 26 个模板包、146 条模板全部渲染 SVG 是首屏最贵的一次性开销（约 100ms+），
+ * 而首屏 45 张卡片里根本没有模板包；字节与封面由 `templatePackExtras` 按需补全。
+ */
 function templatePack(cat: TemplateCat, templates: Template[], components: Component[]): LibraryPack {
   const name = CAT_LABEL[cat];
   const items: PackItem[] = [
     ...templates.map((template) => ({ ...template, kind: "template" as const })),
     ...components.map((component) => ({ ...component, kind: "component" as const })),
   ];
-  const bytes = items.reduce((sum, item) => sum + templateBytes(item), 0);
   return {
     id: `template:${cat}`,
     kind: "template",
@@ -141,7 +148,8 @@ function templatePack(cat: TemplateCat, templates: Template[], components: Compo
     formats: "SVG",
     animated: false,
     count: items.length,
-    bytes,
+    // 体积要渲染全部条目 SVG 才能算出，摘要阶段留 0，补全后再写回
+    bytes: 0,
     updatedAt: 0,
     assets: [],
     items,
@@ -154,7 +162,7 @@ function templatePack(cat: TemplateCat, templates: Template[], components: Compo
 }
 
 /** 工程模板按行业类别成包（模板 + 元件） */
-function buildTemplatePacks(
+export function buildTemplatePacks(
   templates: readonly Template[],
   components: readonly Component[],
 ): LibraryPack[] {
@@ -173,6 +181,30 @@ function buildTemplatePacks(
     );
   }
   return packs;
+}
+
+/** 模板包补全结果：整包体积 + 拼贴用封面 data URL */
+export type TemplatePackExtras = { bytes: number; coverUrls: string[] };
+
+/**
+ * 补全一个模板包的封面与体积。
+ *
+ * 只在空闲 / 打开包详情时调用；SVG 与字节在 `templates/files.ts` 里按条目缓存，
+ * 重复调用不会重复渲染。
+ */
+export function templatePackExtras(pack: LibraryPack): TemplatePackExtras {
+  const items = pack.items;
+  const coverUrls = items.slice(0, 4).map((item) => templateSvgDataUrl(item));
+  const bytes = items.reduce((sum, item) => sum + templateBytes(item), 0);
+  return { bytes, coverUrls };
+}
+
+/** 把补全结果并回摘要包，渲染层直接用 coverUrls，不再在 render 里现算 SVG */
+export function withTemplatePackExtras(
+  pack: LibraryPack,
+  extras: TemplatePackExtras,
+): LibraryPack {
+  return { ...pack, bytes: extras.bytes, coverUrls: extras.coverUrls };
 }
 
 /** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包（模板 + 元件） */

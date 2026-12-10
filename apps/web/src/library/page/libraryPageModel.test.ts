@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
 import type { Template } from "../templates";
 import {
+  buildIndexPacks,
   buildPacks,
+  buildTemplatePacks,
   countPacks,
   filterPacks,
   isBoardReturnPath,
   matchesPack,
+  templatePackExtras,
+  withTemplatePackExtras,
 } from "./libraryPageModel";
 
 function asset(id: string, options: Partial<EmojiAsset> = {}): EmojiAsset {
@@ -152,6 +156,29 @@ describe("filterPacks", () => {
   it("matchesPack 对空关键词恒为真", () => {
     expect(matchesPack(packs[0]!, "")).toBe(true);
     expect(matchesPack(packs[0]!, "   ")).toBe(true);
+  });
+});
+
+describe("buildIndexPacks", () => {
+  it("模板包只建摘要，封面与字节按需补全", () => {
+    const summary = buildTemplatePacks(templates, []);
+    expect(summary).toHaveLength(2);
+    expect(summary[0]).toMatchObject({ id: "template:se", count: 3, formats: "SVG", bytes: 0 });
+    expect(summary[0]?.coverUrls).toBeUndefined();
+
+    const extras = templatePackExtras(summary[0]!);
+    const filled = withTemplatePackExtras(summary[0]!, extras);
+    expect(filled.coverUrls).toHaveLength(3);
+    expect(filled.coverUrls?.[0]).toMatch(/^data:image\/svg\+xml/);
+    expect(filled.bytes).toBeGreaterThan(0);
+    // 摘要对象本身不被修改，页面按 id 合并补全结果
+    expect(summary[0]?.bytes).toBe(0);
+  });
+
+  it("轻量索引同样只追加模板包摘要", () => {
+    const packs = buildIndexPacks([], templates, []);
+    expect(packs.map((pack) => pack.id)).toEqual(["template:se", "template:pm"]);
+    expect(packs.every((pack) => pack.coverUrls === undefined)).toBe(true);
   });
 });
 
