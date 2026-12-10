@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
-import type { Template } from "../templates";
+import type { Template, TemplateCat } from "../templates";
+import { templateSvgDataUrl } from "../templates/files";
 import {
   buildIndexPacks,
   buildPacks,
@@ -179,6 +180,44 @@ describe("buildIndexPacks", () => {
     const packs = buildIndexPacks([], templates, []);
     expect(packs.map((pack) => pack.id)).toEqual(["template:se", "template:pm"]);
     expect(packs.every((pack) => pack.coverUrls === undefined)).toBe(true);
+  });
+});
+
+describe("templatePackExtras 封面隔离", () => {
+  /** 每个模板画一个不同宽度的矩形，保证不同条目生成的 SVG 可区分 */
+  const rectTemplate = (cat: TemplateCat, slug: string, width: number): Template => ({
+    cat,
+    slug,
+    prio: "P0",
+    name: slug,
+    build: (() => [{ type: "rectangle", x: 0, y: 0, width, height: 24 }]) as unknown as Template["build"],
+  });
+
+  it("封面只由本包条目生成，不同包之间不会互相串图", () => {
+    const a = buildTemplatePacks(
+      [rectTemplate("se", "a1", 40), rectTemplate("se", "a2", 80)],
+      [],
+    );
+    const b = buildTemplatePacks([rectTemplate("pm", "b1", 120)], []);
+    const extrasA = templatePackExtras(a[0]!);
+    const extrasB = templatePackExtras(b[0]!);
+
+    // 本包内：封面就是本包前四个条目的 SVG，顺序一致
+    expect(extrasA.coverUrls).toEqual(a[0]!.items.slice(0, 4).map((item) => templateSvgDataUrl(item)));
+    expect(extrasB.coverUrls).toEqual(b[0]!.items.slice(0, 4).map((item) => templateSvgDataUrl(item)));
+    // 跨包：封面集合没有交集，不会借用别的包
+    expect(extrasA.coverUrls.some((url) => extrasB.coverUrls.includes(url))).toBe(false);
+  });
+
+  it("补全结果按 pack.id 合并，且不改写摘要包", () => {
+    const packs = buildTemplatePacks([rectTemplate("se", "c1", 60)], []);
+    const summary = packs[0]!;
+    const filled = withTemplatePackExtras(summary, templatePackExtras(summary));
+
+    expect(filled.id).toBe("template:se");
+    expect(filled.coverUrls).toHaveLength(1);
+    expect(summary.coverUrls).toBeUndefined();
+    expect(summary.bytes).toBe(0);
   });
 });
 

@@ -725,8 +725,9 @@
   overflow: hidden;
   border: 1px solid var(--line-soft);
   border-radius: 7px;
-  /* 封面来源是 128px 方形缩略图；先占住 1:1，图片解码前后不改变格子尺寸 */
-  aspect-ratio: 1 / 1;
+  /* 格子由 2×2 网格的行列决定尺寸：写 aspect-ratio 会让每格撑成 147px 见方，
+     两行共 300px+ 溢出 166px 的封面区并盖住卡片正文，拼贴塌成一行大图。
+     封面高度固定、图片另有 width/height，解码前后不会改变格子尺寸。 */
   /* 有色的纸底（见 --lib-thumb-bg），不再用透明棋盘；深色底衬由
      包卡 / 详情封面上的 [data-backing="dark"] 切换（见下方）。 */
   background: var(--lib-thumb-bg);
@@ -738,6 +739,14 @@
   display: block;
   overflow: hidden;
   border-radius: 5px;
+  /* 封面就绪时淡入：格子下面始终垫着中性骨架，替换过程不出现空白或跳变 */
+  animation: wb-libpage-cover-in 160ms var(--ease-standard) both;
+}
+
+@keyframes wb-libpage-cover-in {
+  from {
+    opacity: 0;
+  }
 }
 
 .wb-libpage__cellinner img {

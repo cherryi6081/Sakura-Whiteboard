@@ -12,13 +12,21 @@ import type { EmojiAsset } from "./types";
  * 动图播放前先显示缩略图（首帧）当占位，拿到原图后再换成 GIF，避免白块闪动。
  */
 export function useEmojiThumb(asset: EmojiAsset, eager = false) {
-  const [thumbUrl, setThumbUrl] = useState<string | null>(() => cachedThumbUrl(asset));
-  const [liveUrl, setLiveUrl] = useState<string | null>(null);
+  // 缓存URL必须和素材绑定：同一实例换成另一张素材时，如果继续用旧 state，
+  // 浏览器会在新图解码前一直显示上一张素材的缩略图（表现为“闪出别的包/别的图”）。
+  const assetKey = `${asset.id}:${asset.hash}`;
+  const [thumb, setThumb] = useState<{ key: string; url: string | null }>(() => ({
+    key: assetKey,
+    url: cachedThumbUrl(asset),
+  }));
+  const [live, setLive] = useState<{ key: string; url: string | null }>({ key: assetKey, url: null });
   const holderRef = useRef<HTMLSpanElement | null>(null);
   const assetRef = useRef(asset);
   assetRef.current = asset;
   const assetId = asset.id;
   const animated = asset.animated;
+  const thumbUrl = thumb.key === assetKey ? thumb.url : cachedThumbUrl(asset);
+  const liveUrl = live.key === assetKey ? live.url : null;
 
   useEffect(() => {
     if (thumbUrl) return undefined;
@@ -26,7 +34,7 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
     const load = () => {
       void thumbUrlOf(assetRef.current)
         .then((next) => {
-          if (alive) setThumbUrl(next);
+          if (alive) setThumb({ key: assetKey, url: next });
         })
         .catch((err) => console.warn("[emoji] 缩略图加载失败", assetId, err));
     };
@@ -58,11 +66,11 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
       alive = false;
       observer.disconnect();
     };
-  }, [assetId, asset.hash, eager, thumbUrl]);
+  }, [assetKey, eager, thumbUrl]);
 
   useEffect(() => {
     if (!animated) {
-      setLiveUrl(null);
+      setLive({ key: assetKey, url: null });
       return undefined;
     }
     const node = holderRef.current;
@@ -77,7 +85,7 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
         handle = null;
       }
       loading = false;
-      setLiveUrl(null);
+      setLive({ key: assetKey, url: null });
     };
 
     const start = () => {
@@ -92,16 +100,16 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
             if (!intersecting || document.visibilityState === "hidden") {
               handle.release();
               handle = null;
-              setLiveUrl(null);
+              setLive({ key: assetKey, url: null });
               return;
             }
-            setLiveUrl(next);
+            setLive({ key: assetKey, url: next });
           })
           .catch((err) => {
             console.warn("[emoji] 动图预览加载失败", assetRef.current.id, err);
             handle?.release();
             handle = null;
-            setLiveUrl(null);
+            setLive({ key: assetKey, url: null });
           })
           .finally(() => {
             loading = false;
@@ -142,25 +150,29 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
         handle = null;
       }
     };
-  }, [assetId, animated, eager]);
+  }, [assetKey, animated, eager]);
 
+  // 动图原图也要和素材对齐，避免切换素材时先显示上一张 GIF
   return { url: liveUrl ?? thumbUrl, holderRef };
 }
 
 /** 详情大图：GIF 直接播放原动图；页面隐藏时卸下 src，避免后台继续解码 */
 export function useEmojiOriginal(asset: EmojiAsset) {
-  const [url, setUrl] = useState<string | null>(null);
+  // 同样按素材 key 绑定时原图，素材切换时旧图立即失效，不等新图解码
+  const assetKey = `${asset.id}:${asset.hash}`;
+  const [state, setState] = useState<{ key: string; url: string | null }>({ key: assetKey, url: null });
   const assetRef = useRef(asset);
   assetRef.current = asset;
   const assetId = asset.id;
   const animated = asset.animated;
+  const url = state.key === assetKey ? state.url : null;
 
   useEffect(() => {
     let alive = true;
     const load = () => {
       void originalUrlOf(assetRef.current)
         .then((next) => {
-          if (alive) setUrl(next);
+          if (alive) setState({ key: assetKey, url: next });
         })
         .catch((err) => console.warn("[emoji] 原图加载失败", assetId, err));
     };
@@ -174,7 +186,7 @@ export function useEmojiOriginal(asset: EmojiAsset) {
 
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
-        setUrl(null);
+        setState({ key: assetKey, url: null });
         return;
       }
       load();
@@ -185,7 +197,7 @@ export function useEmojiOriginal(asset: EmojiAsset) {
       alive = false;
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [assetId, animated]);
+  }, [assetKey, animated]);
 
   return url;
 }

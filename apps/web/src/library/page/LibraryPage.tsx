@@ -261,34 +261,39 @@ function CoverAsset({ asset }: { asset: EmojiAsset }) {
 
 function PackCover({ pack }: { pack: LibraryPack }) {
   const assets = pack.coverAssets;
-  // 模板封面是补全阶段生成的 data URL；还没补全时先占位，避免在 render 里现算 SVG
+  // 模板封面是补全阶段生成的 data URL；还没补全时先占位，避免在 render 里现算 SVG。
+  // 每个格子始终垫一层中性骨架：封面图由 key 绑定到「本格 + 本图」，换图时重建
+  // <img> 而不是原地改 src——浏览器在原图解码完成前会一直显示旧图，
+  // 这正是「先闪出别的包封面」的来源。
   const urls = pack.coverUrls;
   return (
     <>
       {Array.from({ length: 4 }, (_, index) => {
         if (pack.kind === "template") {
-          if (!urls?.length) {
-            return <span className="wb-libpage__cell" key={index}><span className="wb-libpage__ph" /></span>;
-          }
+          const url = urls?.length ? urls[index % urls.length] : null;
           return (
             <span className="wb-libpage__cell" key={index}>
-              <span className="wb-libpage__cellinner">
-                <img
-                  src={urls[index % urls.length]}
-                  alt=""
-                  width={128}
-                  height={128}
-                  loading="lazy"
-                  decoding="async"
-                />
-              </span>
+              <span className="wb-libpage__ph" />
+              {url ? (
+                <span className="wb-libpage__cellinner" key={`${index}-${url.length}-${url.slice(-24)}`}>
+                  <img
+                    src={url}
+                    alt=""
+                    width={128}
+                    height={128}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </span>
+              ) : null}
             </span>
           );
         }
         if (!assets.length) {
           return <span className="wb-libpage__cell" key={index}><span className="wb-libpage__ph" /></span>;
         }
-        return <CoverAsset key={index} asset={assets[index % assets.length]} />;
+        const asset = assets[index % assets.length];
+        return <CoverAsset key={`${index}-${asset.id}`} asset={asset} />;
       })}
     </>
   );
@@ -974,7 +979,6 @@ export function LibraryPage({ from, initialScope }: Props) {
     if (!templatePacks.length) return;
     let cancelled = false;
     const pending = [...templatePacks];
-    const collected: Record<string, TemplatePackExtras> = {};
     let idleId: number | null = null;
     let timer: number | null = null;
     let observer: PerformanceObserver | null = null;
@@ -992,14 +996,15 @@ export function LibraryPage({ from, initialScope }: Props) {
 
     const pump = () => {
       if (cancelled) return;
-      // 单包渲染只有几毫秒（本机噪声下也不超过几十毫秒），不会形成新的长任务
+      // 单包渲染只有几毫秒（本机噪声下也不超过几十毫秒），不会形成新的长任务。
+      // 补完一个包就并入它自己的 id：每个卡片只会在自己的封面就绪后替换骨架，
+      // 不会把二十多个包的封面攒成一次大提交、更不会串到别的包。
       const pack = pending.shift();
-      if (pack) collected[pack.id] = templatePackExtras(pack);
-      if (pending.length) {
-        schedule(pump);
-        return;
+      if (pack) {
+        const extras = templatePackExtras(pack);
+        setTemplateExtras((prev) => (prev[pack.id] ? prev : { ...prev, [pack.id]: extras }));
       }
-      if (pack) setTemplateExtras((prev) => ({ ...prev, ...collected }));
+      if (pending.length) schedule(pump);
     };
 
     // 不能只等「任意一次绘制」：首帧前的空闲窗口也可能回调，会把补全带回首屏关键路径
