@@ -14,6 +14,7 @@ import { registerHandbookThemes } from "./handbook";
 import { BUILTIN_ASSETS, BUILTIN_THEME_STATS } from "./manifest.generated";
 import { getExtraThemes, removeExtraTheme } from "./registry";
 import { installedCatalogThemes } from "../installedCatalog";
+import { deferAfterPaint } from "../../ui/deferAfterPaint";
 import { listCatalogThemes, loadCatalogThemes } from "./handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./store";
 import type { DownloadPackSeed, EmojiAsset, EmojiAssetSeed, EmojiTheme } from "./types";
@@ -268,20 +269,31 @@ const PACK_THEMES: EmojiTheme[] = PACK_CONFIG.map((config) => {
 
 export const BUILTIN_THEMES: EmojiTheme[] = [...CONFIG.map(buildTheme), ...PACK_THEMES];
 
-// 手账素材只登记元数据（localStorage）；原图在打开主题时再补进 IndexedDB
-try {
-  registerHandbookThemes();
-} catch (err) {
-  console.warn("[handbook] 主题登记失败", err);
+/**
+ * 手账元数据登记 + 旧下载包副本清理都会读写 localStorage。
+ * 浏览器首次访问 localStorage 需要初始化底层存储，冷启动实测可达秒级；
+ * 放在模块顶层会把这段开销塞进首屏关键路径，因此推迟到首帧之后执行。
+ */
+function registerAndPruneHandbookThemes(): void {
+  try {
+    registerHandbookThemes();
+  } catch (err) {
+    console.warn("[handbook] 主题登记失败", err);
+  }
+  // 旧版本把这三个主题当作下载包写入 extras；现已内置，清掉副本与 IndexedDB 缓存，
+  // 避免同一批图既出现在内置列表又被 extras 重复计一次。
+  for (const { slug } of PACK_CONFIG) {
+    const legacy = getExtraThemes().find((theme) => theme.slug === slug);
+    if (!legacy) continue;
+    removeExtraTheme(slug);
+    void deleteAssets(legacy.assets.flatMap((asset) => [asset.id, thumbCacheKey(asset)]));
+  }
 }
 
-// 旧版本把这三个主题当作下载包写入 extras；现已内置，清掉副本与 IndexedDB 缓存，
-// 避免同一批图既出现在内置列表又被 extras 重复计一次。
-for (const { slug } of PACK_CONFIG) {
-  const legacy = getExtraThemes().find((theme) => theme.slug === slug);
-  if (!legacy) continue;
-  removeExtraTheme(slug);
-  void deleteAssets(legacy.assets.flatMap((asset) => [asset.id, thumbCacheKey(asset)]));
+if (typeof window !== "undefined") {
+  deferAfterPaint(registerAndPruneHandbookThemes);
+} else {
+  registerAndPruneHandbookThemes();
 }
 
 /**

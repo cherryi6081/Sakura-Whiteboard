@@ -17,12 +17,21 @@ export type UiPeriodPref = {
 };
 
 export const UI_PERIOD_STORAGE_KEY = "sakura:ui-period:v1";
+/**
+ * 首帧快路径 Cookie：`<head>` 内联脚本同步读它，避免在首帧前读 localStorage。
+ * 值格式 `v1:manual:<period>:<expiresAt>`，只做手动覆盖的镜像；自动档不写值。
+ */
+export const UI_PERIOD_COOKIE = "sakura-ui-period";
+/** 标记「已检查过 localStorage 旧键」：避免每次首访都触发一次慢读盘 */
+export const UI_PERIOD_COOKIE_MIGRATED = "sakura-ui-period-migrated";
 /** 手动覆盖到期时广播：编辑页收到后提示“已恢复自动” */
 export const UI_PERIOD_EXPIRED_EVENT = "sakura:ui-period-expired";
 
 const LEGACY_MIGRATED_KEY = "sakura:ui-period:migrated";
 /** 手动覆盖最短保持 30 分钟：避免 18:59 选夜、1 分钟后就被边界带走 */
 const MIN_MANUAL_MS = 30 * 60 * 1000;
+/** 迁移标记 Cookie 的有效期：一年足够覆盖长期不访问的旧用户 */
+const MIGRATED_COOKIE_MAX_AGE = 365 * 24 * 60 * 60;
 const PERIODS: readonly Period[] = ["dawn", "day", "dusk", "night"];
 
 export function isPeriod(value: unknown): value is Period {
@@ -35,7 +44,85 @@ export function manualExpiresAt(now = Date.now()): number {
   return first - now >= MIN_MANUAL_MS ? first : nextBoundaryAt(first);
 }
 
-export function readUiPeriodPref(now = Date.now()): UiPeriodPref | null {
+/** 纯函数：Cookie 值口径 `v1:manual:<period>:<expiresAt>`，供内联脚本与单测复用 */
+export function formatUiPeriodCookie(pref: UiPeriodPref): string {
+  return `v1:manual:${pref.period}:${pref.expiresAt}`;
+}
+
+/** 纯函数：格式错误、非手动或已过期一律返回 null */
+export function parseUiPeriodCookie(raw: string | null | undefined, now = Date.now()): UiPeriodPref | null {
+  if (!raw) return null;
+  const parts = raw.split(":");
+  if (parts.length !== 4) return null;
+  const [version, mode, period, expRaw] = parts;
+  if (version !== "v1" || mode !== "manual" || !isPeriod(period) || !/^\d{1,16}$/.test(expRaw)) return null;
+  const expiresAt = Number(expRaw);
+  if (!Number.isFinite(expiresAt) || expiresAt <= now) return null;
+  return { v: 1, mode: "manual", period, expiresAt };
+}
+
+/**
+ * 纯函数：生成 Cookie 串。属性只保留 `Path=/; SameSite=Lax` + 与 expiresAt 对齐的 Max-Age。
+ * 不能加 HttpOnly（内联脚本与前端都需要读），也不加 Secure（本地 http 调试同样要能写）。
+ */
+export function serializeUiPeriodCookie(pref: UiPeriodPref, now = Date.now()): string {
+  const maxAge = Math.max(0, Math.ceil((pref.expiresAt - now) / 1000));
+  return `${UI_PERIOD_COOKIE}=${formatUiPeriodCookie(pref)}; Path=/; Max-Age=${maxAge}; SameSite=Lax`;
+}
+
+function readCookie(name: string): string | null {
+  try {
+    const jar = document.cookie ? document.cookie.split(";") : [];
+    const prefix = `${name}=`;
+    for (const part of jar) {
+      const item = part.trim();
+      if (!item.startsWith(prefix)) continue;
+      const value = item.slice(prefix.length);
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** 首帧快路径：只读 Cookie，不碰 localStorage */
+export function readUiPeriodPrefFromCookie(now = Date.now()): UiPeriodPref | null {
+  return parseUiPeriodCookie(readCookie(UI_PERIOD_COOKIE), now);
+}
+
+export function writeUiPeriodCookie(pref: UiPeriodPref): void {
+  try {
+    document.cookie = serializeUiPeriodCookie(pref);
+  } catch {
+    // Cookie 被禁用：localStorage 仍是事实来源，只是下次首帧会慢一点
+  }
+}
+
+/** 标记「旧键已检查过」，避免每次访问都触发一次 localStorage 慢读盘 */
+export function markUiPeriodCookieMigrated(): void {
+  try {
+    document.cookie = `${UI_PERIOD_COOKIE_MIGRATED}=1; Path=/; Max-Age=${MIGRATED_COOKIE_MAX_AGE}; SameSite=Lax`;
+  } catch {
+    // 忽略
+  }
+}
+
+export function clearUiPeriodCookie(): void {
+  try {
+    document.cookie = `${UI_PERIOD_COOKIE}=; Path=/; Max-Age=0; SameSite=Lax`;
+  } catch {
+    // 忽略
+  }
+  markUiPeriodCookieMigrated();
+}
+
+/** 只读 localStorage 旧键：迁移/跨标签同步用，不要在首帧调用 */
+export function readUiPeriodPrefFromStorage(now = Date.now()): UiPeriodPref | null {
   try {
     const raw = window.localStorage.getItem(UI_PERIOD_STORAGE_KEY);
     if (!raw) return null;
@@ -62,6 +149,11 @@ export function readUiPeriodPref(now = Date.now()): UiPeriodPref | null {
   }
 }
 
+/** Cookie 优先、localStorage 兜底；只给非首帧路径使用 */
+export function readUiPeriodPref(now = Date.now()): UiPeriodPref | null {
+  return readUiPeriodPrefFromCookie(now) ?? readUiPeriodPrefFromStorage(now);
+}
+
 export function writeManualPeriod(period: Period, expiresAt = manualExpiresAt()): UiPeriodPref {
   const pref: UiPeriodPref = { v: 1, mode: "manual", period, expiresAt };
   try {
@@ -69,6 +161,7 @@ export function writeManualPeriod(period: Period, expiresAt = manualExpiresAt())
   } catch {
     // 写不进去只影响下次刷新，不影响本次呈现
   }
+  writeUiPeriodCookie(pref);
   return pref;
 }
 
@@ -78,6 +171,7 @@ export function clearUiPeriodPref(): void {
   } catch {
     // 忽略
   }
+  clearUiPeriodCookie();
 }
 
 /**

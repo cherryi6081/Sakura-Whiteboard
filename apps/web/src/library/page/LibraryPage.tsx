@@ -36,6 +36,7 @@ import type { EmojiAsset, EmojiTheme } from "../emoji/types";
 import { TEMPLATES } from "../templates";
 import { COMPONENTS } from "../components";
 import { templateSvgDataUrl } from "../templates/files";
+import { deferAfterPaint } from "../../ui/deferAfterPaint";
 import {
   buildIndexPacks,
   buildPacks,
@@ -860,8 +861,9 @@ export function LibraryPage({ from, initialScope }: Props) {
   const [publishBusy, setPublishBusy] = useState<string | null>(null);
   const [fontBusy, setFontBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  /** 每个包的缩略图底衬偏好（light 浅色棋盘 / dark 深色棋盘），localStorage 记住 */
-  const [backingMap, setBackingMap] = useState<Record<string, ThumbBacking>>(readBackingMap);
+  /** 每个包的缩略图底衬偏好（light 浅色棋盘 / dark 深色棋盘），localStorage 记住；
+      首帧先按浅色渲染，空闲时再读回用户偏好，避免冷启动阻塞绘制 */
+  const [backingMap, setBackingMap] = useState<Record<string, ThumbBacking>>({});
   const backingOf = (id: string): ThumbBacking => backingMap[id] ?? "light";
   const toggleBacking = useCallback((id: string) => {
     setBackingMap((prev) => {
@@ -899,7 +901,7 @@ export function LibraryPage({ from, initialScope }: Props) {
   useEffect(() => {
     let alive = true;
     setStatus("loading");
-    const timer = window.setTimeout(() => {
+    const cancel = deferAfterPaint(() => {
       try {
         // 索引直接随页面 chunk 加载；这里只把用户自己导入/下载的包拆出来。
         // 已添加的目录项也会出现在 listThemes() 里，按真实来源拆开后再建包。
@@ -912,12 +914,15 @@ export function LibraryPage({ from, initialScope }: Props) {
         setLoadError(err instanceof Error ? err.message : "未知错误");
         setStatus("error");
       }
-    }, 0);
+    });
     return () => {
       alive = false;
-      window.clearTimeout(timer);
+      cancel();
     };
   }, [reloadKey]);
+
+  // 底衬偏好是纯装饰：首帧先按浅色，空闲时再读回本机记忆
+  useEffect(() => deferAfterPaint(() => setBackingMap(readBackingMap())), []);
 
   useEffect(() => subscribeExtraThemes(() => setReloadKey((value) => value + 1)), []);
   // 账号/游客已添加的目录项、公开包与字体：进页拉一次，登录态切换后刷新页面即可对齐

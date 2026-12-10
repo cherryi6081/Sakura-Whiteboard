@@ -11,6 +11,7 @@
  */
 
 import { BOARDS_CAPACITY, sortBoards } from "./boardList";
+import { deferAfterPaint } from "../ui/deferAfterPaint";
 
 const LEGACY_KEY = "wb:recentBoards";
 const KEY_PREFIX = "wb:recentBoards";
@@ -58,7 +59,15 @@ function dropLegacyKey(): void {
   }
 }
 
-if (typeof localStorage !== "undefined") dropLegacyKey();
+/**
+ * 清理旧 key 也放在首帧之后：浏览器首次访问 localStorage 需要初始化底层存储，
+ * 冷启动实测可达秒级；放在模块顶层会把它塞进首屏关键路径。
+ */
+function scheduleLegacyDrop(): void {
+  deferAfterPaint(dropLegacyKey);
+}
+
+if (typeof localStorage !== "undefined") scheduleLegacyDrop();
 
 export type RecentBoard = { id: string; title: string; lastEditedAt: string; pinned?: boolean };
 

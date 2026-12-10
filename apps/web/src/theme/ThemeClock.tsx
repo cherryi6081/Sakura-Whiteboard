@@ -1,12 +1,18 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolvePeriod, usePeriod, type Period } from "../home/usePeriod";
+import { deferAfterPaint } from "../ui/deferAfterPaint";
 import {
   UI_PERIOD_EXPIRED_EVENT,
+  UI_PERIOD_STORAGE_KEY,
   clockLabel,
+  clearUiPeriodCookie,
   clearUiPeriodPref,
+  markUiPeriodCookieMigrated,
   migrateLegacyDarkPeriod,
-  readUiPeriodPref,
+  readUiPeriodPrefFromCookie,
+  readUiPeriodPrefFromStorage,
   writeManualPeriod,
+  writeUiPeriodCookie,
   type UiPeriodMode,
   type UiPeriodPref,
 } from "./uiPeriod";
@@ -69,9 +75,12 @@ const SHIFT_MS = 3000;
 
 const themeOf = (period: Period) => (period === "night" ? "night" : "light");
 
+/**
+ * 首帧只读 Cookie 快路径。升级后第一次访问还没有 Cookie 时先按自动档渲染，
+ * 旧 pref 由挂载后的空闲迁移补上（可能闪一次，方案已知并接受）。
+ */
 function initialPref(): UiPeriodPref | null {
-  migrateLegacyDarkPeriod(resolvePeriod(new Date().getHours()));
-  return readUiPeriodPref();
+  return readUiPeriodPrefFromCookie();
 }
 
 export function ThemeClock({ children }: { children: React.ReactNode }) {
@@ -80,6 +89,39 @@ export function ThemeClock({ children }: { children: React.ReactNode }) {
   const prevPeriod = useRef<Period | null>(null);
 
   const period: Period = pref?.period ?? autoPeriod;
+
+  /**
+   * 旧用户迁移：没有主题 Cookie 时在空闲时回落到 localStorage 旧键，
+   * 把结果镜像成 Cookie 供下一次首帧使用。迁移本身不改主题；
+   * 只有旧 pref 生效时才会从自动档切到手动档（升级首次访问允许闪一次）。
+   */
+  useEffect(() => {
+    let cancelled = false;
+    const migrate = () => {
+      if (cancelled) return;
+      try {
+        if (readUiPeriodPrefFromCookie()) return;
+        migrateLegacyDarkPeriod(resolvePeriod(new Date().getHours()));
+        // 旧深色偏好迁移可能刚写入 Cookie
+        const next = readUiPeriodPrefFromCookie() ?? readUiPeriodPrefFromStorage();
+        if (next) {
+          writeUiPeriodCookie(next);
+          setPref(next);
+          return;
+        }
+        markUiPeriodCookieMigrated();
+      } catch {
+        markUiPeriodCookieMigrated();
+      }
+    };
+
+    // 等首帧真正绘制后再跑，避免 localStorage 冷启动把开销带回 FCP
+    const cancel = deferAfterPaint(migrate);
+    return () => {
+      cancelled = true;
+      cancel();
+    };
+  }, []);
 
   /** 手动选一档：立即生效，写到下一边界（不足 30 分钟则顺延） */
   const setManual = useCallback((next: Period) => {
@@ -110,11 +152,14 @@ export function ThemeClock({ children }: { children: React.ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [pref]);
 
-  // 其他标签页改了偏好：跟着更新（不触发 toast）
+  // 其他标签页改了偏好：跟着更新（不触发 toast），并把 Cookie 镜像同步给首帧
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === null || event.key === "sakura:ui-period:v1") {
-        setPref(readUiPeriodPref());
+      if (event.key === null || event.key === UI_PERIOD_STORAGE_KEY) {
+        const next = readUiPeriodPrefFromStorage();
+        if (next) writeUiPeriodCookie(next);
+        else clearUiPeriodCookie();
+        setPref(next);
       }
     };
     window.addEventListener("storage", onStorage);
