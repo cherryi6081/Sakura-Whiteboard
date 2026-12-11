@@ -1325,58 +1325,63 @@ img.wb-brand__mark {
 /* 外层飞行：一条单程航路（右下入画 → 左上出画 → 不可见折返），
    0–80% 可见，80% 起 opacity 归零、沿原路返回起点，下一次循环再从右下淡入。
    首尾位置/角度/透明度完全相同，循环处不跳帧；线性推进 + 13 个采样点，
-   段与段之间没有缓动停顿，曲线本身自带加速/减速 */
+   段与段之间没有缓动停顿，曲线本身自带加速/减速。
+
+   竖直落点不再写死在关键帧里：`--crane-fly-y-N` 由 craneClearance.ts 按「樱花枝实际的
+   枝顶位置」算出来（每帧一个 CSS px 值），写在 .wb-home__scene 上，两只鹤一起继承。
+   变量缺失时 fallback 就是改造前的原航路（8…88vh），没有 JS 也不会坏。
+   横向 vw、俯仰角、透明度、时长一律不动 —— 只压竖直振幅。 */
 @keyframes wb-crane-flight {
   0% {
-    transform: translate3d(108vw, 88vh, 0) rotate(13deg);
+    transform: translate3d(108vw, var(--crane-fly-y-0, 88vh), 0) rotate(13deg);
     opacity: 0;
   }
   2% {
-    transform: translate3d(104vw, 85.5vh, 0) rotate(13deg);
+    transform: translate3d(104vw, var(--crane-fly-y-1, 85.5vh), 0) rotate(13deg);
     opacity: 0;
   }
   4% {
-    transform: translate3d(98vw, 82vh, 0) rotate(13deg);
+    transform: translate3d(98vw, var(--crane-fly-y-2, 82vh), 0) rotate(13deg);
     opacity: 1;
   }
   10% {
-    transform: translate3d(86vw, 78vh, 0) rotate(12deg);
+    transform: translate3d(86vw, var(--crane-fly-y-3, 78vh), 0) rotate(12deg);
     opacity: 1;
   }
   18% {
-    transform: translate3d(73vw, 69vh, 0) rotate(10deg);
+    transform: translate3d(73vw, var(--crane-fly-y-4, 69vh), 0) rotate(10deg);
     opacity: 1;
   }
   28% {
-    transform: translate3d(58vw, 57vh, 0) rotate(8deg);
+    transform: translate3d(58vw, var(--crane-fly-y-5, 57vh), 0) rotate(8deg);
     opacity: 1;
   }
   38% {
-    transform: translate3d(43vw, 45vh, 0) rotate(6deg);
+    transform: translate3d(43vw, var(--crane-fly-y-6, 45vh), 0) rotate(6deg);
     opacity: 1;
   }
   48% {
-    transform: translate3d(28vw, 34vh, 0) rotate(5deg);
+    transform: translate3d(28vw, var(--crane-fly-y-7, 34vh), 0) rotate(5deg);
     opacity: 1;
   }
   58% {
-    transform: translate3d(13vw, 24vh, 0) rotate(5deg);
+    transform: translate3d(13vw, var(--crane-fly-y-8, 24vh), 0) rotate(5deg);
     opacity: 1;
   }
   68% {
-    transform: translate3d(-2vw, 16vh, 0) rotate(6deg);
+    transform: translate3d(-2vw, var(--crane-fly-y-9, 16vh), 0) rotate(6deg);
     opacity: 1;
   }
   76% {
-    transform: translate3d(-16vw, 10vh, 0) rotate(8deg);
+    transform: translate3d(-16vw, var(--crane-fly-y-10, 10vh), 0) rotate(8deg);
     opacity: 1;
   }
   80% {
-    transform: translate3d(-24vw, 8vh, 0) rotate(9deg);
+    transform: translate3d(-24vw, var(--crane-fly-y-11, 8vh), 0) rotate(9deg);
     opacity: 0;
   }
   100% {
-    transform: translate3d(108vw, 88vh, 0) rotate(13deg);
+    transform: translate3d(108vw, var(--crane-fly-y-12, 88vh), 0) rotate(13deg);
     opacity: 0;
   }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Crane } from "./Crane";
 import { BOAT_ANCHOR, mountBoatWave } from "./boatWave";
+import { mountCraneFlight } from "./craneClearance";
 import { mountCraneWings } from "./craneWings";
 import { WebglScene, decideRenderMode } from "./webgl/WebglScene";
 import type { Period } from "./usePeriod";
@@ -564,6 +565,18 @@ export function FujiScene({ period }: { period: Period }) {
     const root = sceneRef.current;
     if (!root) return;
     return mountCraneWings(root);
+  }, [renderMode]);
+
+  /**
+   * 鹤的飞行高度：航路的竖直落点不是写死的 vh，而是按两侧樱花枝**实际的枝顶位置**
+   * 压出来的（见 craneClearance.ts）。这里只把十二个高度写进 CSS 变量，SVG 分支的
+   * 关键帧读它们；WebGL 分支在 crane.ts 的 resize 里调用同一个函数，两种画法同源。
+   * 只在挂载 / resize / 渲染模式切换时写，逐帧不碰 DOM。
+   */
+  useEffect(() => {
+    const root = sceneRef.current;
+    if (!root) return;
+    return mountCraneFlight(root, renderMode);
   }, [renderMode]);
 
   /**

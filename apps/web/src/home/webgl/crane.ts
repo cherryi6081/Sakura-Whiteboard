@@ -20,7 +20,8 @@
  *     所以鼠标视差、相机视口、DPR 变化、时辰缓动都在同一帧、同一条曲线上；
  *   - 颜色不另起一套：每帧从主 renderer 已经阻尼好的 currentSun 推导（见 applyTone），
  *     四个时辰切换时鹤与山体同帧同缓动变色；
- *   - 落点与 CSS 版严格一致：航路百分比按 vw/vh 还原（与 translate3d 同源），
+ *   - 落点与 CSS 版严格一致：横向百分比按 vw 还原，竖直落点由 craneClearance.craneFlightFit()
+ *     按两侧樱花枝实际的枝顶位置压出来（CSS 版读同一份数写的 --crane-fly-y-N），
  *     再经与 layoutCamera 相同的 meet 缩放换算进舞台坐标。
  *
  * 合成参数（避免暗边/发灰）：
@@ -39,6 +40,7 @@ import {
   CRANE_TRAIL_DELAY_SECONDS,
 } from "../craneGeometry";
 import { cranePose } from "../cranePose";
+import { craneFlightFit } from "../craneClearance";
 import { waveTime } from "../waveField";
 import { CAM_DIST, readStageLayout, STAGE_H, STAGE_W } from "./stage";
 
@@ -48,7 +50,6 @@ const DEG2RAD = Math.PI / 180;
 const FRAME_COUNT = CRANE_FLIGHT.length;
 const FRAME_AT = new Float32Array(FRAME_COUNT);
 const FRAME_X = new Float32Array(FRAME_COUNT);
-const FRAME_Y = new Float32Array(FRAME_COUNT);
 const FRAME_ROT = new Float32Array(FRAME_COUNT);
 const FRAME_OPACITY = new Float32Array(FRAME_COUNT);
 
@@ -56,7 +57,6 @@ for (let i = 0; i < FRAME_COUNT; i += 1) {
   const frame = CRANE_FLIGHT[i];
   FRAME_AT[i] = (frame.at / 100) * CRANE_FLIGHT_SECONDS;
   FRAME_X[i] = frame.x;
-  FRAME_Y[i] = frame.y;
   FRAME_ROT[i] = frame.rot;
   FRAME_OPACITY[i] = frame.opacity;
 }
@@ -389,9 +389,17 @@ export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): C
   /** 前鹤这一帧实际写进 uniform / rotation 的角度，DEV 探针用它和 SVG 分支对齐 */
   const applied = { seconds: 0, nearRoll: 0, farRoll: 0, bend: 0, nearTip: 0, farTip: 0 };
 
+  /**
+   * 每帧落点的中心 y（CSS px）。与 SVG 分支读的是同一份：
+   * craneClearance.craneFlightFit() 按两侧樱花枝实际的枝顶位置把航路压扁，
+   * 这里只是把结果缓存成数组，resize 时重算一次，逐帧只做标量插值。
+   */
+  const frameY = new Float32Array(FRAME_COUNT);
+  /** DEV 探针：本次 resize 用的枝顶 / 上限 / 鹤顶，验收脚本直接读，不重复算 */
+  const flight = { branchTopPx: 0, limitTopPx: 0, apexTopPx: 0, scale: 1 };
+
   const layout: Layout = { scale: 1, left: 0, top: 0 };
   let viewportW = 0;
-  let viewportH = 0;
 
   const applyTone = (rig: CraneRig, night: number): void => {
     const colors = rig.colors;
@@ -454,12 +462,12 @@ export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): C
     const f = span > 0 ? Math.min(1, Math.max(0, (t - FRAME_AT[i]) / span)) : 0;
 
     const x = FRAME_X[i] + (FRAME_X[j] - FRAME_X[i]) * f;
-    const y = FRAME_Y[i] + (FRAME_Y[j] - FRAME_Y[i]) * f;
+    const y = frameY[i] + (frameY[j] - frameY[i]) * f;
     const rot = FRAME_ROT[i] + (FRAME_ROT[j] - FRAME_ROT[i]) * f;
     const opacity = FRAME_OPACITY[i] + (FRAME_OPACITY[j] - FRAME_OPACITY[i]) * f;
 
     const cxPx = (x / 100) * viewportW;
-    const cyPx = (y / 100) * viewportH;
+    const cyPx = y;
     const sx = (cxPx - layout.left) / layout.scale;
     const sy = (cyPx - layout.top) / layout.scale;
     const k = (CAM_DIST - rig.z) / CAM_DIST;
@@ -503,6 +511,7 @@ export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): C
   if (import.meta.env.DEV && typeof window !== "undefined") {
     (window as Window & { __craneLayer?: unknown }).__craneLayer = {
       applied,
+      flight,
       stats: {
         drawCalls: rigs.length * 4,
         vertices: geometry.stats.vertices * rigs.length,
@@ -531,7 +540,6 @@ export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): C
     resize(width: number, height: number, vw: number, vh: number): void {
       if (width <= 0 || height <= 0) return;
       viewportW = vw;
-      viewportH = vh;
 
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
       renderer.setSize(width, height, false);
@@ -545,6 +553,14 @@ export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): C
       // 与 CSS 的 --crane-h / --crane-h-trail 同一公式（clamp(min, 9.2vh / 7.6vh, max)）
       const leadH = Math.min(132, Math.max(76, 0.092 * vh));
       const trailH = Math.min(108, Math.max(62, 0.076 * vh));
+
+      // 航路竖直压缩：与 SVG 分支的 --crane-fly-y-N 是同一个函数、同一份数
+      const fit = craneFlightFit(vw, vh, "webgl");
+      for (let i = 0; i < FRAME_COUNT; i += 1) frameY[i] = fit.yPx[i];
+      flight.branchTopPx = fit.branchTopPx;
+      flight.limitTopPx = fit.limitTopPx;
+      flight.apexTopPx = fit.apexTopPx;
+      flight.scale = fit.scale;
 
       for (const rig of rigs) {
         rig.hCss = rig === lead ? leadH : trailH;

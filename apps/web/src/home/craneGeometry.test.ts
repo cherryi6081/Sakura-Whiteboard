@@ -178,15 +178,15 @@ describe("丹顶鹤飞行关键帧", () => {
     expect(CSS).toContain(".wb-scene__crane--trail .wb-scene__crane-bob");
   });
 
-  it("最低点 88vh、最高点 8vh：与页脚、视口上缘的关系只在预期范围内", () => {
+  it("设计航路的最低点 88vh、最高点 8vh（实际落点按枝顶再压，见 craneClearance.test.ts）", () => {
     expect(craneFlightEnvelope()).toEqual({ minX: -24, maxX: 108, minY: 8, maxY: 88 });
   });
 
-  it("pages.css 里的 wb-crane-flight 与 CRANE_FLIGHT 数值一一对应", () => {
+  it("pages.css 里的 wb-crane-flight 与 CRANE_FLIGHT 一一对应：y 读到同名变量，fallback 就是原值", () => {
     const block = keyframesBlock("wb-crane-flight");
     const frames = Array.from(block.matchAll(/(\d+)%\s*\{([^}]*)\}/g)).map((match) => {
       const transform = match[2].match(
-        /translate3d\((-?[\d.]+)vw,\s*(-?[\d.]+)vh,\s*0\)\s*rotate\((-?[\d.]+)deg\)/,
+        /translate3d\((-?[\d.]+)vw,\s*var\(--crane-fly-y-(\d+),\s*(-?[\d.]+)vh\),\s*0\)\s*rotate\((-?[\d.]+)deg\)/,
       );
       const opacity = match[2].match(/opacity:\s*([\d.]+)/);
       expect(transform, `缺少 transform: ${match[0]}`).not.toBeNull();
@@ -194,12 +194,17 @@ describe("丹顶鹤飞行关键帧", () => {
       return {
         at: +match[1],
         x: +transform![1],
-        y: +transform![2],
-        rot: +transform![3],
+        yVarIndex: +transform![2],
+        y: +transform![3],
+        rot: +transform![4],
         opacity: +opacity![1],
       };
     });
-    expect(frames).toEqual(CRANE_FLIGHT.map((frame) => ({ ...frame })));
+    // 变量序号必须与关键帧顺序一致，否则 craneClearance 写进去的高度会串帧
+    expect(frames.map((frame) => frame.yVarIndex)).toEqual(CRANE_FLIGHT.map((_frame, index) => index));
+    expect(frames.map(({ at, x, y, rot, opacity }) => ({ at, x, y, rot, opacity }))).toEqual(
+      CRANE_FLIGHT.map((frame) => ({ ...frame })),
+    );
   });
 
   it("pages.css 的两翼只读同名变量，振翅曲线不再写死在关键帧里", () => {
