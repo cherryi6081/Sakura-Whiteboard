@@ -730,6 +730,15 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
       const next = root.querySelector<HTMLElement>(
         '.sidebar.default-sidebar [data-testid="library"]',
       );
+      /*
+       * 侧栏可能先以浮动形态出现（初始 appState 未生效、或场景 restore 覆盖了偏好）。
+       * 浮动面板不接管（注入条按 docked 宽度排版），但要立刻把它改成 docked，
+       * 让接管在下一帧就发生；接管前的这层空窗由 library.css 的中性骨架兜住。
+       */
+      if (!next) {
+        const floating = root.querySelector<HTMLElement>('.sidebar [data-testid="library"]');
+        if (floating) ensureSidebarDocked(api);
+      }
       if (next !== panel) {
         observer?.disconnect();
         observer = null;
@@ -753,7 +762,15 @@ export function NativeLibraryTools({ api, rootRef, canPersistEmoji, onUploadEmoj
       }
       if (!panel) return;
       ensureSidebarDocked(api);
-      if (!panel.contains(host)) panel.insertBefore(host, panel.firstChild);
+      if (!panel.contains(host)) {
+        panel.insertBefore(host, panel.firstChild);
+        /*
+         * 插完立刻同步接管一次（不等下一次 rAF）：否则会留出一段「注入条已出现、
+         * 但面板还没打上 .wb-libbar-on」的窗口，这段里原生分区标题与网格布局
+         * 会和接管后完全不同，视觉上就是一次换版式。
+         */
+        applyRef.current();
+      }
 
       // load() 在挂载后才完成时，这里把条目数据补进来（数组身份变化即刷新）
       const items = currentItems();

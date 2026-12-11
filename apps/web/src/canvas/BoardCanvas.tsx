@@ -45,6 +45,13 @@ const CANVAS_INITIAL_DATA = {
   appState: {
     viewBackgroundColor: "#ffffff",
     currentItemStrokeColor: "#a85c7c",
+    /*
+     * 素材库侧栏一开始就按 docked 渲染。
+     * 原生侧栏会先以浮动形态出现，而素材册接管（类别条 + 两列模板卡）只认 docked
+     * 面板；等场景 restore() 把偏好改成 true 再接管，中间就会露出一版原生侧栏，
+     * 看起来像「先换一版样式再变成最终样子」。
+     */
+    defaultSidebarDockedPreference: true,
   },
 };
 

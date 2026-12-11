@@ -281,6 +281,61 @@
 }
 
 /*
+ * 接管前的中性占位。
+ *
+ * 侧栏由 Excalidraw 先渲染（原生分区标题、「个人素材库还是空的」、未分组的卡片），
+ * 类别条与两列模板卡要等 NativeLibraryTools 拿到面板节点后才注入；冷启动这段窗口
+ * 实测能到 1s 以上，用户会先看到一版明显不同的样式再被整体换掉。
+ *
+ * 这里用面板自身的 `.wb-libbar-on` 做纯 CSS 兜底，不依赖 JS 时序：
+ * - 未接管：原生内容不可见，露出一块与接管后同尺寸的中性骨架（顶部类别条 + 两列卡片）；
+ * - 接管后：规则失效，原生卡片原样露出（接管本身正是拿它们当格子）。
+ * 骨架只画背景，不参与命中测试，也不会出现在复制/无障碍树里。
+ */
+/* 只在「放得下 docked 侧栏」的视口生效：浮动面板不接管，原生 UI 保持原样 */
+@media (min-width: 1024px) {
+[data-testid="library"]:not(.wb-libbar-on) .library-menu-items-container__items,
+[data-testid="library"]:not(.wb-libbar-on) .library-menu-items-container__header,
+[data-testid="library"]:not(.wb-libbar-on) .library-menu-items__no-items {
+  visibility: hidden;
+}
+
+[data-testid="library"]:not(.wb-libbar-on) .library-menu-items-container {
+  position: relative;
+}
+
+[data-testid="library"]:not(.wb-libbar-on) .library-menu-items-container::before {
+  content: "";
+  position: absolute;
+  inset: 10px 12px auto;
+  height: 320px;
+  pointer-events: none;
+  --wb-skel: color-mix(in srgb, var(--ink-muted, #8a8a8a) 12%, transparent);
+  background-color: transparent;
+  background-image:
+    linear-gradient(var(--wb-skel), var(--wb-skel)),
+    linear-gradient(var(--wb-skel), var(--wb-skel)),
+    linear-gradient(var(--wb-skel), var(--wb-skel)),
+    linear-gradient(var(--wb-skel), var(--wb-skel)),
+    linear-gradient(var(--wb-skel), var(--wb-skel));
+  background-repeat: no-repeat;
+  background-size:
+    calc(50% - 6px) 128px,
+    calc(50% - 6px) 128px,
+    calc(50% - 6px) 128px,
+    calc(50% - 6px) 128px,
+    100% 30px;
+  background-position:
+    0 46px,
+    calc(50% + 6px) 46px,
+    0 186px,
+    calc(50% + 6px) 186px,
+    0 0;
+  border-radius: 0;
+}
+}
+
+/*
  * 过滤：只切属性，不改原生卡片的尺寸与内部结构。
  * 用 `data-*` 而不是 class，是因为卡片 hover 时 React 会重写 className
  * （追加 `library-unit--hover`），class 会被整串覆盖，宽卡会缩回 55px、
