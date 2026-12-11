@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import type { Period } from "../usePeriod";
 import type { SceneHandle } from "./renderer";
 import type { SkyClock } from "../skyClock";
@@ -65,9 +65,14 @@ type Props = {
    * 没拿到之前不挂载 three：时钟写的是同一棵子树上的 CSS 变量，必须先有它。
    */
   skyClock: SkyClock | null;
+  /**
+   * 枝上花朵 / 花苞的 canvas。它由父组件渲染在六组枝条 svg **之后**（DOM 顺序决定
+   * 谁压住谁：花要在枝干描边之上），所以只能由父组件托管，这里只把 ref 透传给渲染器。
+   */
+  blossomCanvas?: RefObject<HTMLCanvasElement | null>;
 };
 
-export function WebglScene({ period, mode, onModeChange, onFirstFrame, skyClock }: Props) {
+export function WebglScene({ period, mode, onModeChange, onFirstFrame, skyClock, blossomCanvas }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const craneCanvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<SceneHandle | null>(null);
@@ -89,6 +94,7 @@ export function WebglScene({ period, mode, onModeChange, onFirstFrame, skyClock 
           period: periodRef.current,
           onFirstFrame,
           craneCanvas: craneCanvasRef.current ?? undefined,
+          blossomCanvas: blossomCanvas?.current ?? undefined,
           skyClock,
         });
       })

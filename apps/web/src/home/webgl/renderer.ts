@@ -4,6 +4,7 @@ import { createMountain } from "./fuji";
 import { createWater } from "./water";
 import { createMist } from "./mist";
 import { createPetals } from "./petals";
+import { createBlossoms } from "./blossoms";
 import { createCraneLayer, type CraneLayer } from "./crane";
 import { layoutCamera } from "./stage";
 import { waveTime } from "../waveField";
@@ -36,6 +37,13 @@ type MountOptions = {
    * 这里把它并进同一条渲染循环：同一个 camera、同一个 rAF、同一份 currentSun。
    */
   craneCanvas?: HTMLCanvasElement;
+  /**
+   * 枝上花朵 / 花苞的透明 canvas（z-index 2，DOM 排在六组枝条之后）。
+   * 花必须压在枝干描边之上、落瓣之下：主 canvas（z 0）钻不到枝条前面，
+   * 鹤那块 z-index 2 却在枝条之前，两者都做不到，所以是第三块。
+   * 它并进同一条 tick，逐帧只取一个时间值，不另起 rAF。
+   */
+  blossomCanvas?: HTMLCanvasElement;
   /**
    * 天空/湖面/雾共用的那盏钟。它和下面的 currentSun 用同一个阻尼常数，
    * 且在本 tick 里先推进、再写 uniform，所以四路输出（天空渐变、湖面、雾、山/鹤的光）
@@ -92,6 +100,12 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
   // 第二块 canvas 只画鹤：独立 WebGL 上下文、透明清屏、与主场景共用 camera 和 currentSun
   const crane: CraneLayer | null = options.craneCanvas
     ? createCraneLayer(options.craneCanvas, palette)
+    : null;
+
+  // 第三块 canvas：枝上的花。位置由枝条 svg 的 CTM 反算，只在 resize 时重排；
+  // 这里只负责把同一个时间值喂给它，动效全在着色器里
+  const blossoms = options.blossomCanvas
+    ? createBlossoms(options.blossomCanvas, palette)
     : null;
 
   const sun = new THREE.DirectionalLight(0xffffff, 2.6);
@@ -204,6 +218,13 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
       crane.render(camera);
     }
 
+    // 枝上的花：与主场景同一个时钟、同一帧，画在自己那块透明 canvas 上。
+    // 看不见时它自己跳过 render（IntersectionObserver），标签页隐藏时整条循环已停
+    if (blossoms) {
+      blossoms.setTime(time);
+      blossoms.render();
+    }
+
     if (!firstFrame) {
       firstFrame = true;
       options.onFirstFrame?.();
@@ -239,6 +260,7 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
       mist.dispose();
       petals.dispose();
       crane?.dispose();
+      blossoms?.dispose();
       ambient.dispose();
       sun.dispose();
       hemi.dispose();

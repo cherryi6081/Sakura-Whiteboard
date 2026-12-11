@@ -41,6 +41,18 @@ export type Palette = {
   petalLight: THREE.Color;
   petalDeep: THREE.Color;
   mist: THREE.Color;
+  /**
+   * 枝上的花朵：花瓣三档 + 花芯 + 花蕊 + 花萼。
+   * 与 --sakura-* / --branch-brown-* 同一份 token，不随时辰变化，所以只读一次。
+   */
+  sakura: {
+    light: THREE.Color;
+    shade: THREE.Color;
+    bloom: THREE.Color;
+    core: THREE.Color;
+    stamen: THREE.Color;
+    calyx: THREE.Color;
+  };
 };
 
 export function readPalette(): Palette {
@@ -71,6 +83,14 @@ export function readPalette(): Palette {
     petalLight: cssColor("--rose-100", "#f4e3e9"),
     petalDeep: cssColor("--rose-400", "#cc8aa5"),
     mist: mixSrgb(snow, horizon, 0.45),
+    sakura: {
+      light: cssColor("--sakura-100", "#fbe6ee"),
+      shade: cssColor("--sakura-200", "#f5cad8"),
+      bloom: cssColor("--sakura-bloom", "#f9d7e3"),
+      core: cssColor("--sakura-bloom-core", "#f2b8ce"),
+      stamen: cssColor("--sakura-300", "#eeacc4"),
+      calyx: cssColor("--branch-brown-500", "#9c8171"),
+    },
   };
 }
 

@@ -475,6 +475,12 @@ const RIPPLE_HORIZON = 900;
 export function FujiScene({ period }: { period: Period }) {
   const rippleLayer = useRef<HTMLDivElement>(null);
   /**
+   * 枝上花朵 / 花苞的 canvas（WebGL 分支专用）。它的 DOM 位置必须在六组枝条 svg
+   * **之后**：花要压住枝干描边，而它的 z-index 与枝条同为 2，只能靠顺序取胜。
+   * 位置由 blossoms.ts 用枝条 svg 的 CTM 反算，这里只负责挂节点与透传 ref。
+   */
+  const blossomCanvas = useRef<HTMLCanvasElement | null>(null);
+  /**
    * 桌面端 WebGL 接管天空以外的绘画层后，SVG 里被替掉的部分用 CSS 隐藏，
    * 只保留樱花枝、鹤、小舟、雁群这些前景覆盖层。渲染模式在首次渲染前同步判定：
    * `data-render` 第一帧就是最终值，不会先画 SVG 再跳成 WebGL。
@@ -756,6 +762,7 @@ export function FujiScene({ period }: { period: Period }) {
         onModeChange={setRenderMode}
         onFirstFrame={() => setWebglReady(true)}
         skyClock={skyClock}
+        blossomCanvas={blossomCanvas}
       />
       {/* 水天延展层：天空渐变已由 .wb-home__scene 的 CSS 背景铺满整个视口，
           但湖面渐变画在下面的 SVG 里，只能覆盖 16:9 内容宽。视口比 16:9 更宽时
@@ -961,27 +968,29 @@ export function FujiScene({ period }: { period: Period }) {
       </svg>
 
       {/* 独立枝干丛（高处远景档）：左右各一丛，从画面上缘/外侧以更细更淡的枝条伸入，
-          与现有两棵主树不属于同一主干，渲染在现有枝条之前，形成更远的一层 */}
-      <svg className="wb-scene__branch wb-scene__branch--left-high" viewBox="0 0 360 560" preserveAspectRatio="xMinYMin meet" focusable="false">
+          与现有两棵主树不属于同一主干，渲染在现有枝条之前，形成更远的一层。
+          data-branch 是 WebGL 花簇图层的落位锚点：它按这棵 svg 的 CTM 把局部花坐标
+          换回舞台坐标，所以花永远贴在枝上，响应式缩放也跟着枝条走 */}
+      <svg className="wb-scene__branch wb-scene__branch--left-high" data-branch="left-high" viewBox="0 0 360 560" preserveAspectRatio="xMinYMin meet" focusable="false">
         <BranchCluster paint={LEFT_HIGH_PAINT} blossoms={LEFT_HIGH_TREE.blossoms} prefix="l-high" far blossomOpacity={0.62} />
       </svg>
-      <svg className="wb-scene__branch wb-scene__branch--right-high" viewBox="0 0 360 560" preserveAspectRatio="xMaxYMin meet" focusable="false">
+      <svg className="wb-scene__branch wb-scene__branch--right-high" data-branch="right-high" viewBox="0 0 360 560" preserveAspectRatio="xMaxYMin meet" focusable="false">
         <BranchCluster paint={RIGHT_HIGH_PAINT} blossoms={RIGHT_HIGH_TREE.blossoms} prefix="r-high" far blossomOpacity={0.62} />
       </svg>
 
       {/* 独立枝干丛（中低处中景档）：左右各一丛，枝条更粗、花朵更大一点，
           整组透明度 0.88 / 0.92，位置比高位组低、比现有前景树远 */}
-      <svg className="wb-scene__branch wb-scene__branch--left-low" viewBox="0 0 360 560" preserveAspectRatio="xMinYMax meet" focusable="false">
+      <svg className="wb-scene__branch wb-scene__branch--left-low" data-branch="left-low" viewBox="0 0 360 560" preserveAspectRatio="xMinYMax meet" focusable="false">
         <BranchCluster paint={LEFT_LOW_PAINT} blossoms={LEFT_LOW_TREE.blossoms} prefix="l-low" branchOpacity={0.88} blossomOpacity={0.92} />
       </svg>
-      <svg className="wb-scene__branch wb-scene__branch--right-low" viewBox="0 0 360 560" preserveAspectRatio="xMaxYMax meet" focusable="false">
+      <svg className="wb-scene__branch wb-scene__branch--right-low" data-branch="right-low" viewBox="0 0 360 560" preserveAspectRatio="xMaxYMax meet" focusable="false">
         <BranchCluster paint={RIGHT_LOW_PAINT} blossoms={RIGHT_LOW_TREE.blossoms} prefix="r-low" branchOpacity={0.88} blossomOpacity={0.92} />
       </svg>
 
       {/* 左侧樱花枝：从左缘中低处横向入画、向右上折线攀升，与右侧自右上角垂下形成落差。
           背景枝先铺（更细更淡、更靠上），前景主枝与花朵压在上面；每一棵树内部都按
           "子先父后"绘制，父枝描边盖住子枝起点，接头处不留缝 */}
-      <svg className="wb-scene__branch wb-scene__branch--left" viewBox="0 0 520 900" preserveAspectRatio="xMinYMax meet" focusable="false">
+      <svg className="wb-scene__branch wb-scene__branch--left" data-branch="left" viewBox="0 0 520 900" preserveAspectRatio="xMinYMax meet" focusable="false">
         <g className="wb-scene__branch-far" fill="none">
           {LEFT_FAR_PAINT.map((segment) => (
             <path key={segment.id} strokeWidth={segment.width} d={toPathData(segment.points)} />
@@ -1000,7 +1009,7 @@ export function FujiScene({ period }: { period: Period }) {
 
       {/* 右侧樱花枝：同样先铺背景枯枝，再压前景主枝与花朵。
           枝条由分段 stroke 拼成，宽度沿主干到末梢单调递减 */}
-      <svg className="wb-scene__branch" viewBox="0 0 520 900" preserveAspectRatio="xMaxYMin meet" focusable="false">
+      <svg className="wb-scene__branch" data-branch="right" viewBox="0 0 520 900" preserveAspectRatio="xMaxYMin meet" focusable="false">
         <g className="wb-scene__branch-far" fill="none">
           {RIGHT_FAR_PAINT.map((segment) => (
             <path key={segment.id} strokeWidth={segment.width} d={toPathData(segment.points)} />
@@ -1016,6 +1025,13 @@ export function FujiScene({ period }: { period: Period }) {
           <BlossomMark key={`r-${blossom.segmentId}-${blossom.t}-${index}`} {...blossom} />
         ))}
       </svg>
+
+      {/* 花簇画布：只画枝上的花朵与花苞。DOM 排在六组枝条之后，于是压住枝干描边、
+          又落在落瓣（3）与鹤（同为 2 但在更前）之上；webgl 模式下 SVG 版的花整体隐藏，
+          两条分支画的是同一份 fujiBranches 数据，切换时不会换一朵花 */}
+      {renderMode === "webgl" && (
+        <canvas ref={blossomCanvas} className="wb-scene__blossoms-canvas" aria-hidden />
+      )}
 
       {/* 花瓣入水涟漪：整层只铺在水线以下（高度与 .wb-scene__water 一致），
           每个占位点由 effect 在初始化 / resize 时写 left，并挂上与花瓣同周期的五圈动画：
