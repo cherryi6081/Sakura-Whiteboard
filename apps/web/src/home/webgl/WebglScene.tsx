@@ -66,13 +66,20 @@ type Props = {
    */
   skyClock: SkyClock | null;
   /**
-   * 枝上花朵 / 花苞的 canvas。它由父组件渲染在六组枝条 svg **之后**（DOM 顺序决定
-   * 谁压住谁：花要在枝干描边之上），所以只能由父组件托管，这里只把 ref 透传给渲染器。
+   * 整棵樱花枝（三维枝干 + 花）的 canvas。DOM 必须落在山的后面、落瓣的前面（z-index 2），
+   * 而这个位置在 FujiScene 的枝条层里，所以由父组件托管，这里只透传 ref。
    */
-  blossomCanvas?: RefObject<HTMLCanvasElement | null>;
+  branchCanvas?: RefObject<HTMLCanvasElement | null>;
 };
 
-export function WebglScene({ period, mode, onModeChange, onFirstFrame, skyClock, blossomCanvas }: Props) {
+export function WebglScene({
+  period,
+  mode,
+  onModeChange,
+  onFirstFrame,
+  skyClock,
+  branchCanvas,
+}: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const craneCanvasRef = useRef<HTMLCanvasElement>(null);
   const handleRef = useRef<SceneHandle | null>(null);
@@ -94,7 +101,7 @@ export function WebglScene({ period, mode, onModeChange, onFirstFrame, skyClock,
           period: periodRef.current,
           onFirstFrame,
           craneCanvas: craneCanvasRef.current ?? undefined,
-          blossomCanvas: blossomCanvas?.current ?? undefined,
+          branchCanvas: branchCanvas?.current ?? undefined,
           skyClock,
         });
       })

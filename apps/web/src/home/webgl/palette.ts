@@ -53,6 +53,14 @@ export type Palette = {
     stamen: THREE.Color;
     calyx: THREE.Color;
   };
+  /**
+   * 三维枝条的木色：与 SVG 的 `--branch-brown-900 / 500` 同源的两档，
+   * 远景再向 mist 混成空气透视。同样不随时辰变化，只读一次。
+   */
+  branch: {
+    wood: THREE.Color;
+    soft: THREE.Color;
+  };
 };
 
 export function readPalette(): Palette {
@@ -90,6 +98,10 @@ export function readPalette(): Palette {
       core: cssColor("--sakura-bloom-core", "#f2b8ce"),
       stamen: cssColor("--sakura-300", "#eeacc4"),
       calyx: cssColor("--branch-brown-500", "#9c8171"),
+    },
+    branch: {
+      wood: cssColor("--branch-brown-900", "#6d5340"),
+      soft: cssColor("--branch-brown-500", "#9c8171"),
     },
   };
 }

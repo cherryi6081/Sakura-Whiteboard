@@ -4,7 +4,7 @@ import { createMountain } from "./fuji";
 import { createWater } from "./water";
 import { createMist } from "./mist";
 import { createPetals } from "./petals";
-import { createBlossoms } from "./blossoms";
+import { createBranchTree } from "./branchTree";
 import { createCraneLayer, type CraneLayer } from "./crane";
 import { layoutCamera } from "./stage";
 import { waveTime } from "../waveField";
@@ -38,12 +38,13 @@ type MountOptions = {
    */
   craneCanvas?: HTMLCanvasElement;
   /**
-   * 枝上花朵 / 花苞的透明 canvas（z-index 2，DOM 排在六组枝条之后）。
-   * 花必须压在枝干描边之上、落瓣之下：主 canvas（z 0）钻不到枝条前面，
-   * 鹤那块 z-index 2 却在枝条之前，两者都做不到，所以是第三块。
+   * 整棵樱花枝（三维枝干 + 花）的透明 canvas：z-index 2，DOM 落在六组枝条 svg
+   * 的位置上，于是枝在山前、花压在枝上、落瓣（3）又在花上。
+   * 枝干与花共用这一块（见 branchTree.ts）：多一块全屏透明图层就多一次清屏与合成，
+   * 实测这部分开销与三角形数量无关，合成一块后桌面帧率不受影响。
    * 它并进同一条 tick，逐帧只取一个时间值，不另起 rAF。
    */
-  blossomCanvas?: HTMLCanvasElement;
+  branchCanvas?: HTMLCanvasElement;
   /**
    * 天空/湖面/雾共用的那盏钟。它和下面的 currentSun 用同一个阻尼常数，
    * 且在本 tick 里先推进、再写 uniform，所以四路输出（天空渐变、湖面、雾、山/鹤的光）
@@ -102,10 +103,10 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
     ? createCraneLayer(options.craneCanvas, palette)
     : null;
 
-  // 第三块 canvas：枝上的花。位置由枝条 svg 的 CTM 反算，只在 resize 时重排；
-  // 这里只负责把同一个时间值喂给它，动效全在着色器里
-  const blossoms = options.blossomCanvas
-    ? createBlossoms(options.blossomCanvas, palette)
+  // 整棵樱花枝（枝干 + 花）共用一块 canvas：同一份 fujiBranches 数据、同一套布局换算与风摆，
+  // 位置只在 resize 时重排，逐帧只喂同一个时间值
+  const branchTree = options.branchCanvas
+    ? createBranchTree(options.branchCanvas, palette)
     : null;
 
   const sun = new THREE.DirectionalLight(0xffffff, 2.6);
@@ -218,11 +219,11 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
       crane.render(camera);
     }
 
-    // 枝上的花：与主场景同一个时钟、同一帧，画在自己那块透明 canvas 上。
-    // 看不见时它自己跳过 render（IntersectionObserver），标签页隐藏时整条循环已停
-    if (blossoms) {
-      blossoms.setTime(time);
-      blossoms.render();
+    // 三维樱花枝（枝干 + 花）：与主场景同一个时钟、同一帧，风摆同相。
+    // 看不见时跳过 render（IntersectionObserver），标签页隐藏时整条循环已停
+    if (branchTree) {
+      branchTree.setTime(time);
+      branchTree.render();
     }
 
     if (!firstFrame) {
@@ -260,7 +261,7 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
       mist.dispose();
       petals.dispose();
       crane?.dispose();
-      blossoms?.dispose();
+      branchTree?.dispose();
       ambient.dispose();
       sun.dispose();
       hemi.dispose();

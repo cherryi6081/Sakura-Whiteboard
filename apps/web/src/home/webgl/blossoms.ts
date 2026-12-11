@@ -9,12 +9,21 @@ import {
   RIGHT_LOW_TREE,
   RIGHT_TREE,
   type Blossom,
+  type Tree,
 } from "../fujiBranches";
-import { readStageLayout, STAGE_H, STAGE_W } from "./stage";
+import { TIER_OF, TIER_STYLE, scaleAboutRoot, treeRoot, type TreeId } from "../branchTiers";
+import { flexAt, flexSpans } from "../branchFlex";
+import {
+  STAGE_PROJECT_GLSL,
+  applyStageProjection,
+  stageProjectionUniforms,
+} from "./stage";
+import { readBranchXforms, type BranchId } from "./branchLayout";
+import { WIND_GLSL, WIND_SWAY, treePhase } from "./wind";
 import type { Palette } from "./palette";
 
 /**
- * 樱花枝上的花朵 / 花苞的 WebGL 图层（第三块透明 canvas，z-index 2、DOM 排在枝条之后）。
+ * 樱花枝上的花朵 / 花苞的 WebGL 图层（第四块透明 canvas，z-index 2、DOM 排在枝条之后）。
  *
  * 为什么和 `petals.ts` 用同一套手法：花是"长在枝上"的静止物体，位置不该由 CPU 每帧推。
  * 所以每片花瓣 / 花苞 / 花萼 / 花蕊都只是一个四边形实例，形状来自启动时烘好的
@@ -26,9 +35,14 @@ import type { Palette } from "./palette";
  * 亮度 ±3% / 不透明度 ±4% 的微光，相位按黄金比逐朵错开。单朵花在 1440 宽下只有
  * 10 px 左右，再大就成了"抖"，会抢走山体与鹤的主体地位。
  *
+ * 和三维枝条的关系（branches.ts）：两者共用同一份 `branchLayout` 换算、同一份
+ * `branchTiers` 景深缩放、同一段 `wind` 风摆 GLSL。花心在枝段中心线上，柔度按
+ * 段内弧长比例取，所以枝条怎么被缩放、怎么被风吹，花都跟着走 —— 桌面端整棵树
+ * （枝干 + 花）是同一套变换。
+ *
  * 落位为什么要在 resize 时反算：花朵坐标是枝条 svg 的局部坐标（520×900 / 360×560），
  * 每棵枝在 CSS 里用不同的宽高与 preserveAspectRatio 摆放，窄屏还会整体放大。
- * 这里用 `svg.getScreenCTM()` 把局部点映射到屏幕 px，再用 `readStageLayout` 换算回
+ * 枝条 svg 在 WebGL 模式下只剩一个空的布局锚点，这里读它的 CTM 把局部点折回
  * 虚拟舞台 1600×900 —— 与山体、鹤、落瓣共用同一套舞台，任何宽高比下都与枝干严丝合缝。
  * 只在 resize / 首次挂载时算一次，逐帧不再碰 DOM。
  */
@@ -187,10 +201,14 @@ const vertexShader = /* glsl */ `
   attribute vec4 aXform;    // (花朵旋转, 形状自转, 局部→舞台缩放, 是否绕盒心旋转)
   attribute vec4 aFill;     // (r, g, b, alpha) 线性空间
   attribute vec2 aCell;     // (图集格号, 呼吸相位)
+  attribute vec2 aWind;     // (枝条柔度, 树的相位)：与三维枝条同一段风摆
   varying vec2 vUv;
   varying vec3 vColor;
   varying float vAlpha;
   varying float vPhase;
+
+  ${WIND_GLSL}
+  ${STAGE_PROJECT_GLSL}
 
   void main() {
     float phase = aCell.y;
@@ -215,6 +233,8 @@ const vertexShader = /* glsl */ `
     vec2 stage = aCenter + vec2(rel.x * cf - rel.y * sf, rel.x * sf + rel.y * cf);
     // 亚像素级的横向漂移：只有放大看才认得出，但整片花簇会一起"活"起来
     stage += vec2(sin(uTime * 0.61 + phase * 5.3), cos(uTime * 0.47 + phase * 7.9)) * 0.55;
+    // 跟着枝一起摆：柔度取自挂点在本树枝条上的位置，相位取整棵树的相位
+    stage += windOffset(aWind.x, aWind.y);
 
     // 图集：2×2 格，每格覆盖 ±QUAD_HALF；纹理 v 轴向上，形状 y 轴向下，所以取反
     vec2 cellOff = vec2(mod(aCell.x, 2.0), floor(aCell.x * 0.5)) * 0.5;
@@ -224,12 +244,7 @@ const vertexShader = /* glsl */ `
     vAlpha = aFill.a;
     vPhase = phase;
 
-    gl_Position = vec4(
-      stage.x / ${(STAGE_W * 0.5).toFixed(1)} - 1.0,
-      1.0 - stage.y / ${(STAGE_H * 0.5).toFixed(1)},
-      0.0,
-      1.0
-    );
+    gl_Position = projectStage(stage);
   }
 `;
 
@@ -277,6 +292,10 @@ type Instance = {
   color: THREE.Color;
   alpha: number;
   phase: number;
+  /** 挂点在本树枝条上的柔度（0 = 根部，1 = 最远的梢），与三维枝条的风摆同源 */
+  flex: number;
+  /** 整棵树的风摆相位 */
+  windPhase: number;
 };
 
 /** 与 SVG 版同一条缩档：花苞 0.78、半开 0.9、全开 1 */
@@ -285,11 +304,14 @@ function kindScale(kind: Blossom["kind"]): number {
 }
 
 function buildInstances(
-  blossoms: ReadonlyArray<Blossom>,
+  treeId: TreeId,
+  tree: Tree,
   groupAlpha: number,
   colors: Palette["sakura"],
 ): Instance[] {
   const out: Instance[] = [];
+  const spans = flexSpans(tree);
+  const windPhase = treePhase(treeId);
 
   const add = (
     blossom: Blossom,
@@ -314,10 +336,12 @@ function buildInstances(
       color,
       alpha: groupAlpha,
       phase,
+      flex: flexAt(spans, blossom.segmentId, blossom.t),
+      windPhase,
     });
   };
 
-  blossoms.forEach((blossom, index) => {
+  tree.blossoms.forEach((blossom, index) => {
     // 黄金比散相：相邻两朵永远不会同拍呼吸
     const phase = (index * 0.6180339887) % 1;
     if (blossom.kind === "bud") {
@@ -346,30 +370,41 @@ function buildInstances(
 }
 
 /**
- * 六组枝条 svg 与它们的九份花表（`data-branch` 是 FujiScene 写在 svg 上的标记）。
+ * 六组枝条 svg 与它们的八份花表（`data-branch` 是 FujiScene 写在 svg 上的标记）。
  * 前景主枝的枝干与背景枝的花朵同处一个 svg，所以同一个 branch 会出现两次，只有透明度不同。
+ * `treeId` 决定这组花的景深缩放与风摆相位 —— 必须与 branches.ts 里那棵树一致，
+ * 否则花会与枝错开半个像素到几个像素。
  */
-const LAYERS: ReadonlyArray<{ branch: string; blossoms: ReadonlyArray<Blossom>; alpha: number }> = [
-  { branch: "left-high", blossoms: LEFT_HIGH_TREE.blossoms, alpha: 0.62 },
-  { branch: "right-high", blossoms: RIGHT_HIGH_TREE.blossoms, alpha: 0.62 },
-  { branch: "left-low", blossoms: LEFT_LOW_TREE.blossoms, alpha: 0.92 },
-  { branch: "right-low", blossoms: RIGHT_LOW_TREE.blossoms, alpha: 0.92 },
-  { branch: "left", blossoms: LEFT_FAR_TREE.blossoms, alpha: 0.62 },
-  { branch: "left", blossoms: LEFT_TREE.blossoms, alpha: 1 },
-  { branch: "right", blossoms: RIGHT_FAR_TREE.blossoms, alpha: 0.62 },
-  { branch: "right", blossoms: RIGHT_TREE.blossoms, alpha: 1 },
+const LAYERS: ReadonlyArray<{
+  branch: BranchId;
+  treeId: TreeId;
+  tree: Tree;
+  alpha: number;
+}> = [
+  { branch: "left-high", treeId: "lh", tree: LEFT_HIGH_TREE, alpha: 0.62 },
+  { branch: "right-high", treeId: "rh", tree: RIGHT_HIGH_TREE, alpha: 0.62 },
+  { branch: "left-low", treeId: "ll", tree: LEFT_LOW_TREE, alpha: 0.92 },
+  { branch: "right-low", treeId: "rl", tree: RIGHT_LOW_TREE, alpha: 0.92 },
+  { branch: "left", treeId: "lf", tree: LEFT_FAR_TREE, alpha: 0.62 },
+  { branch: "left", treeId: "l", tree: LEFT_TREE, alpha: 1 },
+  { branch: "right", treeId: "rf", tree: RIGHT_FAR_TREE, alpha: 0.62 },
+  { branch: "right", treeId: "r", tree: RIGHT_TREE, alpha: 1 },
 ];
 
-export type BlossomLayer = {
+export type BlossomMesh = {
+  mesh: THREE.Mesh;
   setTime(time: number): void;
-  render(): void;
+  /** resize / 首次挂载时把花朵局部坐标按枝条 svg 的 CTM 重排到舞台 */
+  layout(canvas: HTMLCanvasElement): void;
   dispose(): void;
 };
 
-export function createBlossoms(canvas: HTMLCanvasElement, palette: Palette): BlossomLayer {
+export function createBlossomMesh(palette: Palette): BlossomMesh {
   const groups = LAYERS.map((layer) => ({
     branch: layer.branch,
-    list: buildInstances(layer.blossoms, layer.alpha, palette.sakura),
+    treeId: layer.treeId,
+    tree: layer.tree,
+    list: buildInstances(layer.treeId, layer.tree, layer.alpha, palette.sakura),
   }));
   const count = groups.reduce((sum, group) => sum + group.list.length, 0);
 
@@ -379,6 +414,7 @@ export function createBlossoms(canvas: HTMLCanvasElement, palette: Palette): Blo
   const xforms = new Float32Array(count * 4);
   const fills = new Float32Array(count * 4);
   const cells = new Float32Array(count * 2);
+  const winds = new Float32Array(count * 2);
 
   let cursor = 0;
   for (const group of groups) {
@@ -396,6 +432,8 @@ export function createBlossoms(canvas: HTMLCanvasElement, palette: Palette): Blo
       fills[cursor * 4 + 3] = inst.alpha;
       cells[cursor * 2] = inst.cell;
       cells[cursor * 2 + 1] = inst.phase;
+      winds[cursor * 2] = inst.flex;
+      winds[cursor * 2 + 1] = inst.windPhase;
       cursor += 1;
     }
   }
@@ -418,6 +456,7 @@ export function createBlossoms(canvas: HTMLCanvasElement, palette: Palette): Blo
   geometry.setAttribute("aXform", xformAttr);
   geometry.setAttribute("aFill", new THREE.InstancedBufferAttribute(fills, 4));
   geometry.setAttribute("aCell", new THREE.InstancedBufferAttribute(cells, 2));
+  geometry.setAttribute("aWind", new THREE.InstancedBufferAttribute(winds, 2));
 
   const mask = bakeMask([
     toBox(flatten(PETAL_PATH), [0, -0.5, 0.56, 0.5]),
@@ -426,9 +465,13 @@ export function createBlossoms(canvas: HTMLCanvasElement, palette: Palette): Blo
     oval(),
   ]);
 
+  const projection = stageProjectionUniforms();
   const uniforms = {
     uTime: { value: 0 },
     uMask: { value: mask },
+    // 与三维枝条同一份风：同一个 uWind、同一个 uTime，摆幅一致
+    uWind: { value: new THREE.Vector2(WIND_SWAY[0], WIND_SWAY[1]) },
+    ...projection,
   };
 
   const material = new THREE.ShaderMaterial({
@@ -443,85 +486,44 @@ export function createBlossoms(canvas: HTMLCanvasElement, palette: Palette): Blo
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.frustumCulled = false;
-
-  const scene = new THREE.Scene();
-  scene.add(mesh);
-
-  // 顶点着色器直接写裁剪坐标，不需要投影矩阵；一块空相机只为满足 three 的渲染签名
-  const camera = new THREE.Camera();
-
-  // 边缘抗锯齿由距离图的 fwidth 负责，MSAA 在这里只是白付带宽
-  const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: false });
-  renderer.setClearAlpha(0);
-
-  const layout = () => {
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    if (width <= 0 || height <= 0) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setSize(width, height, false);
-
-    const stage = readStageLayout(width, height);
-    const rect = canvas.getBoundingClientRect();
-    const root = canvas.parentElement;
-    let at = 0;
-
-    for (const group of groups) {
-      const svg = root?.querySelector<SVGSVGElement>(`[data-branch="${group.branch}"]`);
-      const ctm = svg?.getScreenCTM();
-      // 局部单位 → 舞台单位；六棵枝的盒子大小不同，这个系数逐枝不同
-      const scale = ctm ? Math.hypot(ctm.a, ctm.b) / stage.scale : 0;
-      for (const inst of group.list) {
-        let sx = 0;
-        let sy = 0;
-        if (ctm) {
-          sx = ctm.a * inst.x + ctm.c * inst.y + ctm.e;
-          sy = ctm.b * inst.x + ctm.d * inst.y + ctm.f;
-        }
-        // 枝条 svg 还没挂上时整组推到画外，避免旧坐标留在画面上
-        centers[at * 2] = ctm ? (sx - rect.left - stage.left) / stage.scale : -99999;
-        centers[at * 2 + 1] = ctm ? (sy - rect.top - stage.top) / stage.scale : -99999;
-        xforms[at * 4 + 2] = inst.size * scale;
-        at += 1;
-      }
-    }
-    centerAttr.needsUpdate = true;
-    xformAttr.needsUpdate = true;
-  };
-
-  const resizeObserver = new ResizeObserver(layout);
-  resizeObserver.observe(canvas);
-  layout();
-
-  /**
-   * 滚出视口就停画：这一层与主场景同处首屏，隐藏标签页时整条渲染循环已经在
-   * renderer.ts 里停掉；这里补上"还在前台但不在视口内"的情况，避免白烧 GPU。
-   */
-  let onScreen = true;
-  const intersection = new IntersectionObserver(
-    (entries) => {
-      onScreen = entries.some((entry) => entry.isIntersecting);
-    },
-    { threshold: 0 },
-  );
-  intersection.observe(canvas);
+  // 与枝条同处一块 canvas：后画的花压在枝上
+  mesh.renderOrder = 1;
 
   return {
+    mesh,
     setTime(time: number) {
       uniforms.uTime.value = time;
     },
-    render() {
-      if (!onScreen) return;
-      renderer.render(scene, camera);
+    layout(canvas: HTMLCanvasElement) {
+      // 舞台 → 裁剪空间的 letterbox 换算，与三维枝条共用同一份
+      applyStageProjection(projection, canvas);
+
+      // 与 branches.ts 读同一份换算：枝条 svg 是布局锚点，局部点 → 舞台坐标
+      const branchXforms = readBranchXforms(canvas.parentElement, canvas);
+      let at = 0;
+
+      for (const group of groups) {
+        const xform = branchXforms.get(group.branch);
+        // 景深缩放：以树根为锚，与三维枝条用同一个比例，花才不会离开枝
+        const k = TIER_STYLE[TIER_OF[group.treeId]].scale;
+        const root = treeRoot(group.tree);
+
+        for (const inst of group.list) {
+          const p = scaleAboutRoot(root, [inst.x, inst.y], k);
+          // 枝条 svg 还没挂上时整组推到画外，避免旧坐标留在画面上
+          centers[at * 2] = xform ? xform.scale * p[0] + xform.tx : -99999;
+          centers[at * 2 + 1] = xform ? xform.scale * p[1] + xform.ty : -99999;
+          xforms[at * 4 + 2] = xform ? inst.size * xform.scale * k : 0;
+          at += 1;
+        }
+      }
+      centerAttr.needsUpdate = true;
+      xformAttr.needsUpdate = true;
     },
     dispose() {
-      resizeObserver.disconnect();
-      intersection.disconnect();
       geometry.dispose();
       material.dispose();
       mask.dispose();
-      renderer.dispose();
-      renderer.forceContextLoss();
     },
   };
 }

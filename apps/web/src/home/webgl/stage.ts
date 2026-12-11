@@ -74,3 +74,49 @@ export function layoutCamera(camera: THREE.PerspectiveCamera, width: number, hei
   camera.rotation.set(0, 0, 0);
   camera.updateProjectionMatrix();
 }
+
+/**
+ * 舞台坐标 → 裁剪空间，给「直接写 gl_Position」的覆盖层（枝条、花）共用。
+ *
+ * 这两块 canvas 铺满整个视口，而舞台是 16:9 的 letterbox（竖屏时只剩贴底的一条）。
+ * 如果直接把舞台 1600×900 拉满画布，非 16:9 的视口里枝与花会被斜着拉伸、
+ * 竖屏更是放大四倍跑到画面顶部。所以必须先把舞台按 layout 摆回画布（left/top/scale），
+ * 再换成裁剪坐标 —— 与 CSS 里那套 `--stage-w/-h/-top` 完全同一份换算。
+ *
+ * uViewport = (画布 CSS 宽, 画布 CSS 高, 舞台左, 舞台上)，uStageScale = 1 舞台单位多少 CSS px。
+ */
+export const STAGE_PROJECT_GLSL = /* glsl */ `
+  uniform vec4 uViewport;
+  uniform float uStageScale;
+
+  vec4 projectStage(vec2 stage) {
+    vec2 px = uViewport.zw + stage * uStageScale;
+    return vec4(
+      px.x / uViewport.x * 2.0 - 1.0,
+      1.0 - px.y / uViewport.y * 2.0,
+      0.0,
+      1.0
+    );
+  }
+`;
+
+/** 两块覆盖层共用的投影 uniform：值由 layout() 在 resize 时写一次 */
+export function stageProjectionUniforms(): {
+  uViewport: { value: THREE.Vector4 };
+  uStageScale: { value: number };
+} {
+  return {
+    uViewport: { value: new THREE.Vector4(1, 1, 0, 0) },
+    uStageScale: { value: 1 },
+  };
+}
+
+/** 按画布尺寸更新投影 uniform */
+export function applyStageProjection(
+  uniforms: { uViewport: { value: THREE.Vector4 }; uStageScale: { value: number } },
+  canvas: HTMLCanvasElement,
+): void {
+  const layout = readStageLayout(canvas.clientWidth, canvas.clientHeight);
+  uniforms.uViewport.value.set(canvas.clientWidth, canvas.clientHeight, layout.left, layout.top);
+  uniforms.uStageScale.value = layout.scale;
+}
