@@ -156,8 +156,40 @@ export function useEmojiThumb(asset: EmojiAsset, eager = false) {
   return { url: liveUrl ?? thumbUrl, thumbUrl, liveUrl, holderRef };
 }
 
+type CoverFillJob = () => Promise<void>;
+const coverFillJobs: CoverFillJob[] = [];
+let coverFillRunning = false;
+
+/** 封面补全串行执行并留出间隔，避免首屏后几十张封面同时解码、编码卡住主线程 */
+function runNextCoverFill(): void {
+  if (coverFillRunning) return;
+  const job = coverFillJobs.shift();
+  if (!job) return;
+  coverFillRunning = true;
+  const execute = () => {
+    void job().finally(() => {
+      coverFillRunning = false;
+      window.setTimeout(runNextCoverFill, 60);
+    });
+  };
+  if (typeof window.requestIdleCallback === "function") {
+    window.requestIdleCallback(execute, { timeout: 1500 });
+  } else {
+    window.setTimeout(execute, 32);
+  }
+}
+
+function enqueueCoverFill(job: CoverFillJob): () => void {
+  coverFillJobs.push(job);
+  runNextCoverFill();
+  return () => {
+    const index = coverFillJobs.indexOf(job);
+    if (index >= 0) coverFillJobs.splice(index, 1);
+  };
+}
+
 /** 包详情素材格的内容取景：按内容包围盒裁掉透明留白，再等比铺到格子的固定比例。 */
-export function useEmojiDetailThumb(asset: EmojiAsset): {
+export function useEmojiDetailThumb(asset: EmojiAsset, enabled = true, defer = false): {
   thumb: DetailThumb | null;
   setHolder: (node: HTMLSpanElement | null) => void;
 } {
@@ -170,7 +202,7 @@ export function useEmojiDetailThumb(asset: EmojiAsset): {
 
   // 和缩略图一样只处理看得到的格子，避免一开包就解码整包原图。
   useEffect(() => {
-    if (!holder || visible) return undefined;
+    if (!enabled || !holder || visible) return undefined;
     if (typeof IntersectionObserver === "undefined") {
       setVisible(true);
       return undefined;
@@ -186,22 +218,23 @@ export function useEmojiDetailThumb(asset: EmojiAsset): {
     );
     observer.observe(holder);
     return () => observer.disconnect();
-  }, [holder, visible]);
+  }, [enabled, holder, visible]);
 
   useEffect(() => {
-    if (!visible) return undefined;
+    if (!enabled || !visible) return undefined;
     let alive = true;
-    void detailThumbOf(assetRef.current)
-      .then((thumb) => {
-        if (alive) setState({ key: assetKey, thumb });
-      })
-      .catch(() => {
-        if (alive) setState({ key: assetKey, thumb: null });
-      });
+    const fill = async () => {
+      if (!alive) return;
+      const thumb = await detailThumbOf(assetRef.current).catch(() => null);
+      if (alive) setState({ key: assetKey, thumb });
+    };
+    const cancel = defer ? enqueueCoverFill(fill) : null;
+    if (!defer) void fill();
     return () => {
       alive = false;
+      cancel?.();
     };
-  }, [assetKey, visible]);
+  }, [assetKey, defer, enabled, visible]);
 
   return { thumb: state?.key === assetKey ? state.thumb : null, setHolder };
 }
