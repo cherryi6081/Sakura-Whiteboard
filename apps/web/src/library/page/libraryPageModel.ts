@@ -60,8 +60,8 @@ export type LibraryPack = {
   /** 封面拼贴取前四张；不足时由渲染层循环补齐 */
   coverAssets: EmojiAsset[];
   coverItems: PackItem[];
-  /** 模板包封面 URL：摘要阶段没有，补全后才生成；渲染层据此跳过现算 */
-  coverUrls?: string[];
+  /** 模板包封面槽：摘要阶段没有，补全后才生成；渲染层据此跳过现算 */
+  coverSlots?: TemplateCoverSlot[];
   /** 授权、来源与归属声明 */
   license: string;
   source: string;
@@ -183,8 +183,21 @@ export function buildTemplatePacks(
   return packs;
 }
 
-/** 模板包补全结果：整包体积 + 拼贴用封面 data URL */
-export type TemplatePackExtras = { bytes: number; coverUrls: string[] };
+/** 模板条目的稳定 id：`<cat>.<slug>`，与包归属一起决定它能出现在哪一格 */
+export function templateItemId(item: PackItem): string {
+  return `${item.cat}.${item.slug}`;
+}
+
+/**
+ * 模板包的一个封面槽：`id` 是它所属条目的 id，`url` 是该条目渲染出的 SVG。
+ *
+ * 渲染层只接受「id 属于本包 items」的槽，且封面图不参与任何跨包共用/兜底，
+ * 从结构上保证模板格子里不可能出现别的包的图。
+ */
+export type TemplateCoverSlot = { id: string; url: string };
+
+/** 模板包补全结果：整包体积 + 拼贴用封面槽 */
+export type TemplatePackExtras = { bytes: number; covers: TemplateCoverSlot[] };
 
 /**
  * 补全一个模板包的封面与体积。
@@ -194,17 +207,20 @@ export type TemplatePackExtras = { bytes: number; coverUrls: string[] };
  */
 export function templatePackExtras(pack: LibraryPack): TemplatePackExtras {
   const items = pack.items;
-  const coverUrls = items.slice(0, 4).map((item) => templateSvgDataUrl(item));
+  const covers = items.slice(0, 4).map((item) => ({
+    id: templateItemId(item),
+    url: templateSvgDataUrl(item),
+  }));
   const bytes = items.reduce((sum, item) => sum + templateBytes(item), 0);
-  return { bytes, coverUrls };
+  return { bytes, covers };
 }
 
-/** 把补全结果并回摘要包，渲染层直接用 coverUrls，不再在 render 里现算 SVG */
+/** 把补全结果并回摘要包，渲染层直接用 coverSlots，不再在 render 里现算 SVG */
 export function withTemplatePackExtras(
   pack: LibraryPack,
   extras: TemplatePackExtras,
 ): LibraryPack {
-  return { ...pack, bytes: extras.bytes, coverUrls: extras.coverUrls };
+  return { ...pack, bytes: extras.bytes, coverSlots: extras.covers };
 }
 
 /** 真实数据 → 包：表情包 / 手账主题各成包，工程模板按行业类别成包（模板 + 元件） */

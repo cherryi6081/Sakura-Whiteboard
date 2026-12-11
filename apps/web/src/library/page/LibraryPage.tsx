@@ -45,6 +45,7 @@ import {
   filterPacks,
   isBoardReturnPath,
   isNewPack,
+  templateItemId,
   templatePackExtras,
   withTemplatePackExtras,
   type LibraryPack,
@@ -265,19 +266,23 @@ function PackCover({ pack }: { pack: LibraryPack }) {
   // 每个格子始终垫一层中性骨架：封面图由 key 绑定到「本格 + 本图」，换图时重建
   // <img> 而不是原地改 src——浏览器在原图解码完成前会一直显示旧图，
   // 这正是「先闪出别的包封面」的来源。
-  const urls = pack.coverUrls;
+  const slots = pack.coverSlots;
+  const ownItemIds = useMemo(() => new Set(pack.items.map(templateItemId)), [pack.items]);
   return (
     <>
       {Array.from({ length: 4 }, (_, index) => {
         if (pack.kind === "template") {
-          const url = urls?.length ? urls[index % urls.length] : null;
+          // 只认「id 属于本包 items」的槽：不是本包的封面一律当作没有封面，
+          // 不回退到 coverAssets/内置素材，也不按 index % length 复用同一张图。
+          const slot = slots?.[index];
+          const own = slot && ownItemIds.has(slot.id) ? slot : null;
           return (
             <span className="wb-libpage__cell" key={index}>
               <span className="wb-libpage__ph" />
-              {url ? (
-                <span className="wb-libpage__cellinner" key={`${index}-${url.length}-${url.slice(-24)}`}>
+              {own ? (
+                <span className="wb-libpage__cellinner" key={own.id}>
                   <img
-                    src={url}
+                    src={own.url}
                     alt=""
                     width={128}
                     height={128}
@@ -1319,7 +1324,7 @@ export function LibraryPage({ from, initialScope }: Props) {
       if (pack.origin === "catalog" && !pack.assets.length) void loadCatalogDetail();
       // 空闲补全还没轮到这个包时，打开详情只补这一个包（约几毫秒），
       // 详情里的封面与体积不必在 render / 插入路径上现算
-      if (pack.kind === "template" && !pack.coverUrls) {
+      if (pack.kind === "template" && !pack.coverSlots) {
         setTemplateExtras((prev) =>
           prev[pack.id] ? prev : { ...prev, [pack.id]: templatePackExtras(pack) },
         );

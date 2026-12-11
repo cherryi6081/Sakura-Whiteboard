@@ -165,12 +165,12 @@ describe("buildIndexPacks", () => {
     const summary = buildTemplatePacks(templates, []);
     expect(summary).toHaveLength(2);
     expect(summary[0]).toMatchObject({ id: "template:se", count: 3, formats: "SVG", bytes: 0 });
-    expect(summary[0]?.coverUrls).toBeUndefined();
+    expect(summary[0]?.coverSlots).toBeUndefined();
 
     const extras = templatePackExtras(summary[0]!);
     const filled = withTemplatePackExtras(summary[0]!, extras);
-    expect(filled.coverUrls).toHaveLength(3);
-    expect(filled.coverUrls?.[0]).toMatch(/^data:image\/svg\+xml/);
+    expect(filled.coverSlots).toHaveLength(3);
+    expect(filled.coverSlots?.[0]?.url).toMatch(/^data:image\/svg\+xml/);
     expect(filled.bytes).toBeGreaterThan(0);
     // 摘要对象本身不被修改，页面按 id 合并补全结果
     expect(summary[0]?.bytes).toBe(0);
@@ -179,7 +179,7 @@ describe("buildIndexPacks", () => {
   it("轻量索引同样只追加模板包摘要", () => {
     const packs = buildIndexPacks([], templates, []);
     expect(packs.map((pack) => pack.id)).toEqual(["template:se", "template:pm"]);
-    expect(packs.every((pack) => pack.coverUrls === undefined)).toBe(true);
+    expect(packs.every((pack) => pack.coverSlots === undefined)).toBe(true);
   });
 });
 
@@ -203,10 +203,48 @@ describe("templatePackExtras 封面隔离", () => {
     const extrasB = templatePackExtras(b[0]!);
 
     // 本包内：封面就是本包前四个条目的 SVG，顺序一致
-    expect(extrasA.coverUrls).toEqual(a[0]!.items.slice(0, 4).map((item) => templateSvgDataUrl(item)));
-    expect(extrasB.coverUrls).toEqual(b[0]!.items.slice(0, 4).map((item) => templateSvgDataUrl(item)));
-    // 跨包：封面集合没有交集，不会借用别的包
-    expect(extrasA.coverUrls.some((url) => extrasB.coverUrls.includes(url))).toBe(false);
+    expect(extrasA.covers).toEqual(
+      a[0]!.items.slice(0, 4).map((item) => ({
+        id: `${item.cat}.${item.slug}`,
+        url: templateSvgDataUrl(item),
+      })),
+    );
+    expect(extrasB.covers).toEqual(
+      b[0]!.items.slice(0, 4).map((item) => ({
+        id: `${item.cat}.${item.slug}`,
+        url: templateSvgDataUrl(item),
+      })),
+    );
+    // 跨包：封面槽没有交集，不会借用别的包
+    const urlsA = extrasA.covers.map((cover) => cover.url);
+    const urlsB = extrasB.covers.map((cover) => cover.url);
+    expect(urlsA.some((url) => urlsB.includes(url))).toBe(false);
+    expect(extrasA.covers.some((cover) => extrasB.covers.some((other) => other.id === cover.id))).toBe(false);
+  });
+
+  it("每一格封面都必须属于本包条目，别的包的图进不来", () => {
+    const a = buildTemplatePacks([rectTemplate("se", "d1", 40), rectTemplate("se", "d2", 80)], []);
+    const b = buildTemplatePacks([rectTemplate("pm", "e1", 120)], []);
+    const filledA = withTemplatePackExtras(a[0]!, templatePackExtras(a[0]!));
+    const filledB = withTemplatePackExtras(b[0]!, templatePackExtras(b[0]!));
+
+    const ownIds = new Set(filledA.items.map((item) => `${item.cat}.${item.slug}`));
+    for (const slot of filledA.coverSlots ?? []) {
+      // 渲染层只接受 id 属于本包 items 的槽，且 url 必须正好是该条目渲染的 SVG
+      expect(ownIds.has(slot.id)).toBe(true);
+      const item = filledA.items.find((candidate) => `${candidate.cat}.${candidate.slug}` === slot.id)!;
+      expect(slot.url).toBe(templateSvgDataUrl(item));
+      // 另一包的封面槽既不在本包 items 里，url 也不等于任何本包封面
+      expect(filledB.coverSlots?.some((other) => other.url === slot.url)).toBe(false);
+    }
+  });
+
+  it("槽数量不超过四格，缺失的格子留空而不是复用同一张图", () => {
+    const packs = buildTemplatePacks([rectTemplate("se", "f1", 60)], []);
+    const filled = withTemplatePackExtras(packs[0]!, templatePackExtras(packs[0]!));
+    expect(filled.coverSlots).toHaveLength(1);
+    // 只有一格有图；渲染层按 index 取槽，其余 index 拿到 undefined → 中性骨架
+    expect(filled.coverSlots?.[1]).toBeUndefined();
   });
 
   it("补全结果按 pack.id 合并，且不改写摘要包", () => {
@@ -215,8 +253,8 @@ describe("templatePackExtras 封面隔离", () => {
     const filled = withTemplatePackExtras(summary, templatePackExtras(summary));
 
     expect(filled.id).toBe("template:se");
-    expect(filled.coverUrls).toHaveLength(1);
-    expect(summary.coverUrls).toBeUndefined();
+    expect(filled.coverSlots).toHaveLength(1);
+    expect(summary.coverSlots).toBeUndefined();
     expect(summary.bytes).toBe(0);
   });
 });
