@@ -2,6 +2,7 @@ import '../load-env.js';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import express from 'express';
+import compression from 'compression';
 import { config } from '../config.js';
 import { healthRouter } from './routes/health.js';
 import { boardsRouter } from './routes/boards.js';
@@ -31,6 +32,16 @@ import { attachIdentity } from '../auth/identity.js';
 import { errorHandler, notFound } from './middlewares/error.js';
 import { securityHeaders } from './middlewares/securityHeaders.js';
 
+/** 文件名不含内容 hash 的静态图目录：只给一天强缓存（重新导入会同名覆盖） */
+const STATIC_DAY_PREFIXES = [
+  '/handbook/',
+  '/handbook-thumbs/',
+  '/handbook-covers/',
+  '/emoji/',
+  '/emoji-packs/',
+  '/font-previews/',
+];
+
 /**
  * 生产镜像里前端由 API 同源托管（`WEB_DIST` 指向构建产物）。
  * 好处：cookie 同源、无需 Vite 代理、`--scale api=2` 每个实例都能直接出页面。
@@ -44,7 +55,24 @@ function mountWeb(app: express.Express) {
     console.warn('[web] WEB_DIST 指向的目录没有 index.html，仅提供 API', { dist });
     return;
   }
-  app.use(express.static(dist, { index: false }));
+  app.use(
+    express.static(dist, {
+      index: false,
+      setHeaders(res, filePath) {
+        const rel = filePath.slice(dist.length).replace(/\\/g, '/');
+        // 构建产物文件名带内容 hash：一年强缓存，回访不再发请求
+        if (rel.startsWith('/assets/')) {
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          return;
+        }
+        // 素材图/缩略图是「包目录 + 序号」命名，重新导入会同名覆盖，
+        // 所以只给一天强缓存 + ETag，避免长期看到旧图。
+        if (STATIC_DAY_PREFIXES.some((prefix) => rel.startsWith(prefix))) {
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+        }
+      },
+    }),
+  );
   app.get('*', (req, res, next) => {
     // /api 与 /socket.io（含其 404）继续走 JSON 错误契约，不能被 SPA fallback 吞掉
     if (req.path.startsWith('/api') || req.path.startsWith('/socket.io')) return next();
@@ -59,6 +87,10 @@ export function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
+  // 压缩必须自己兜底：线上只有 Express 静态托管，没有前置反代/CDN。
+  // `compression` 会按 Content-Type 跳过 png/webp/woff2/zip/pdf 等已压缩格式，
+  // 导出下载（zip/pdf）与流式响应原样透传，只压缩 JS/CSS/HTML/JSON 这类文本。
+  app.use(compression());
   // 安全头最先挂：静态页、API、错误响应都能带上（路由级 CSP 可覆盖这里的基础值）
   app.use(securityHeaders);
   app.use(express.json({ limit: '64kb' }));

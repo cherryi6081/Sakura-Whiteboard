@@ -340,7 +340,8 @@ async function sendFontBytes(res: Response, slug: string, file: string): Promise
 
   res.setHeader('Content-Type', 'font/woff2');
   res.setHeader('Content-Length', String(bytes.length));
-  res.setHeader('Cache-Control', 'private, max-age=600');
+  // 分片文件名带 sha256：内容不会变，可长期强缓存；授权按 cookie 判定，保持 private
+  res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
   res.send(bytes);
