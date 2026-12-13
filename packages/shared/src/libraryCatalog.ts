@@ -1,5 +1,5 @@
 /**
- * 素材库目录项白名单（2026-11-29 / 2026-12-01 / 2026-12-04 / 2026-12-05 / 2026-12-07 批次）。
+ * 素材库目录项白名单（2026-11-29 / 2026-12-01 / 2026-12-04 / 2026-12-05 / 2026-12-07 / 2026-12-13 批次）。
  *
  * 与 `apps/web/src/library/emoji/handbookCatalog.generated.ts` 的 slug 保持一致：
  * 服务端只接受这些 slug，避免客户端把任意字符串写进账号素材库。
@@ -118,6 +118,13 @@ export const LIBRARY_CATALOG_SLUGS = [
   'paolu-icons-2',
   'paolu-icons-3',
   'paolu-icons-6',
+  // 2026-12-13 从 12-13 表情包导入的六个表情包
+  'my-mom-is-the-best-daughter',
+  'mochinyami-friends-graffiti',
+  'sugar-cubs-love',
+  'l1132',
+  'l1168',
+  'tomogames-yukkuri-3',
 ] as const;
 
 export type LibraryCatalogSlug = (typeof LIBRARY_CATALOG_SLUGS)[number];

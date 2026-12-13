@@ -7,6 +7,7 @@
  * 2026-12-07 从 E:\BaiduNetdiskDownload\12-6、12-7 导入的十八个表情包，
  * 以及 2026-12-09 从 E:\BaiduNetdiskDownload\12-7 补导入的十二个表情包。
  * 以及 2026-12-09 从 E:\BaiduNetdiskDownload\「素材在这里」导入的十八个白边素材包。
+ * 以及 2026-12-13 从 E:\BaiduNetdiskDownload\12-13\表情包 导入的六个表情包。
  *
  * 与 `handbook.ts` 的区别：这里只生成「素材库目录项」，不写 localStorage、
  * 不进画板侧栏；用户在素材库里添加后才由持久化层决定是否进入侧栏。
@@ -985,6 +986,53 @@ export const CATALOG_CONFIG: Record<string, CatalogConfig> = {
       "跑路素材六辑的白边小动物与甜品图标，含兔子、小熊、冰淇淋、花朵、蛋糕和爱心等。适合手账点缀、留言卡、清单和拼贴；线条圆润可爱。",
     tags: ["白边", "小动物", "甜品", "手账", "可爱"],
   },
+  "my-mom-is-the-best-daughter": {
+    label: "白团子出门日常",
+    short: "白团子",
+    guide: "白色绒团子的撒娇与出门日常：适合报备、打招呼和表情回复。",
+    guideLong: "白色绒团子抱着奶油酥、门后探头、比心和大哭，配「다녀오겠어요」等韩文短句。适合出门报备、打招呼、撒娇和日常回复；粉腮与奶油色很软萌。",
+    tags: ["白团子", "韩系", "日常", "撒娇", "表情"],
+  },
+
+  "mochinyami-friends-graffiti": {
+    label: "MOCHINYAMI 涂鸦猫",
+    short: "Mochinyami",
+    guide: "橘白小猫与伙伴的涂鸦表情：适合打招呼、撒娇和闺蜜聊天。",
+    guideLong: "MOCHINYAMI 与朋友们的涂鸦风手绘，橘白小猫配粉色爱心、腮红和歪头小动作。适合打招呼、撒娇、闺蜜聊天和日常回复；粗线条涂鸦很有手账感。",
+    tags: ["猫", "涂鸦", "手绘", "可爱", "表情"],
+  },
+
+  "sugar-cubs-love": {
+    label: "糖熊情侣",
+    short: "糖熊",
+    guide: "粉绿小熊的抱抱与赖床：适合情侣聊天、撒娇和晚安。",
+    guideLong: "粉色与橄榄绿两只糖熊的抱抱、亲亲、赖床和举牌，配「起きて～」「ぎゅっ」等日文短句。适合情侣聊天、撒娇、道晚安和日常回复；毛绒质感很温柔。",
+    tags: ["熊", "情侣", "日系", "撒娇", "动态"],
+  },
+
+  "l1132": {
+    label: "焦糖 Kitty 夏日",
+    short: "焦糖 Kitty",
+    guide: "焦糖色 Hello Kitty 的夏日造型：适合夏日问候和甜系手账。",
+    guideLong: "焦糖肤色的 Hello Kitty 戴粉色扶桑花、穿条纹泳装，闭眼和比心的小表情。适合夏日问候、旅行手账、甜系聊天和封面装饰；暖棕配亮粉很有度假感。",
+    tags: ["Hello Kitty", "三丽鸥", "夏日", "焦糖", "贴纸"],
+  },
+
+  "l1168": {
+    label: "粉耳白兔",
+    short: "粉耳兔",
+    guide: "粉耳白兔的撒星星与小情绪：适合打招呼、夸夸和日常回复。",
+    guideLong: "白色小兔甩耳朵、比耶、撒星星和流泪，偶尔和灰猫同框，配「OK」等短句。适合打招呼、夸夸、安慰和日常回复；极简线条配粉色耳朵很清爽。",
+    tags: ["兔子", "白色", "星星", "可爱", "表情"],
+  },
+
+  "tomogames-yukkuri-3": {
+    label: "Yukkuri 橙猫 Part3",
+    short: "Yukkuri",
+    guide: "橙发 Yukkuri 的点赞与爱心：适合群聊斗图、吐槽和表情回复。",
+    guideLong: "TomoGames 的 Yukkuri 第三弹，橙发猫耳角色流泪、戴发夹，配点赞和爱心小图标。适合群聊斗图、吐槽、点赞和表情回复；东方梗与夸张表情很有辨识度。",
+    tags: ["Yukkuri", "东方", "橙发", "搞怪", "表情"],
+  },
 };
 
 /**
@@ -1030,6 +1078,12 @@ const CATALOG_EMOJI_SLUGS = new Set([
   "moving-ddiringguri",
   "tuktakpotato-2",
   "esther-bunny-little",
+  "my-mom-is-the-best-daughter",
+  "mochinyami-friends-graffiti",
+  "sugar-cubs-love",
+  "l1132",
+  "l1168",
+  "tomogames-yukkuri-3",
 ]);
 
 /** 目录项是否归「手账素材」（目录里除表情包外的主题） */
