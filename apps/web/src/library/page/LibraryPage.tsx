@@ -82,8 +82,8 @@ type Scope = PackScope | "font";
 
 /** 包内素材与「加载更多」的分页步长 */
 const PAGE_SIZE = 45;
-/** 首屏卡片数：45 × 4 张封面的一次性布局/解码是首屏第二梯队开销，先只出 24 张 */
-const INITIAL_CARDS = 24;
+/** 首屏卡片数：4 张封面/卡，24→16 再省 32 张封面的请求与布局（首屏 2 行满员） */
+const INITIAL_CARDS = 16;
 
 const VIEWS: Array<{ id: ViewMode; label: string }> = [
   { id: "catalog", label: "素材册" },
