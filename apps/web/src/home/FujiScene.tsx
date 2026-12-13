@@ -473,6 +473,14 @@ const MOBILE_LEFT_VISIBLE = 8;
 /** 并发统计的时间窗口（秒）：覆盖 14–29s 的各种周期 */
 const RIPPLE_HORIZON = 900;
 
+/**
+ * 竖屏窄幅时 SVG 分支把「山 + 湖 + 倒影」整层放大的倍数，
+ * 与 pages.css 里 `@media (max-width: 1024px) and (orientation: portrait)`
+ * 的 `--stage-zoom` 一一对应。山体放大后水线随之上移，
+ * 花瓣淡出窗口与涟漪层顶边都按这个系数换算，二者才不会错位。
+ */
+const MOBILE_STAGE_ZOOM = 1.25;
+
 export function FujiScene({ period }: { period: Period }) {
   const rippleLayer = useRef<HTMLDivElement>(null);
   /**
@@ -634,9 +642,13 @@ export function FujiScene({ period }: { period: Period }) {
 
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      // 与 .wb-scene__water 同一套公式：内容高度 = min(16:9 宽, 视口高)
+      // 与 .wb-scene__water 同一套公式：内容高度 = min(16:9 宽, 视口高)。
+      // 竖屏窄幅的 SVG 分支会把山体整层放大（见 MOBILE_STAGE_ZOOM），水线跟着抬高，
+      // 这里用同一个系数算水线，花瓣才是落在看得见的水面上再淡出、涟漪才贴着水面
       const contentH = Math.min(0.5625 * vw, vh);
-      const waterlinePct = ((vh - 0.371111 * contentH) / vh) * 100;
+      const zoom =
+        vw <= 1024 && vh >= vw && sceneRef.current?.dataset.render === "svg" ? MOBILE_STAGE_ZOOM : 1;
+      const waterlinePct = ((vh - 0.371111 * contentH * zoom) / vh) * 100;
       const mobile = vw <= 767;
 
       const inputs: RippleInput[] = [];

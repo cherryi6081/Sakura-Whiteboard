@@ -1767,6 +1767,39 @@ body:has(.wb-home) {
   }
 }
 
+/* ---------- 竖屏窄幅：把山体抬高、文案上移 ---------- */
+/* 16:9 舞台在竖屏里只剩贴底的一条（390×844 仅 219px），山体又低又小，天空占掉四分之三。
+   这里只改 SVG 分支（真机 / reduce / 省流走的那一支）：把「山 + 湖 + 倒影」整层
+   以底边中点为原点放大 1.25 倍 —— 山脚两端在舞台 x=170 / 1400，1.25 倍时刚好还留在
+   视口内，再大就会把山脚切掉，所以这是不裁山脚的上限。
+   WebGL 分支的山体画在 stage.ts 的 16:9 舞台里、不参与这次放大（桌面窗口缩窄也仍是
+   WebGL），因此整组规则都限定 data-render="svg"，桌面横屏完全不变。
+   水线随山体一起上移，所以湖面三层（水天延展 / 入水涟漪 / 漂浮花瓣）的高度必须
+   乘同一个系数，涟漪与漂浮花瓣才不会被抬到山体上；FujiScene 里的水线百分比按
+   同一个数（MOBILE_STAGE_ZOOM）换算，与这里一一对应。 */
+@media (max-width: 1024px) and (orientation: portrait) {
+  .wb-home {
+    --stage-zoom: 1.25;
+  }
+
+  .wb-home__scene[data-render="svg"] .wb-scene__mountains {
+    transform: scale(var(--stage-zoom));
+    transform-origin: 50% 100%;
+  }
+
+  .wb-home__scene[data-render="svg"] .wb-scene__water,
+  .wb-home__scene[data-render="svg"] .wb-scene__ripples,
+  .wb-home__scene[data-render="svg"] .wb-scene__floaters {
+    height: calc(0.371111 * min(56.25vw, 100dvh) * var(--stage-zoom));
+  }
+
+  /* 文案上移：hero 仍是视口居中的 flex 容器，多出的下内边距把「标题 + 副标题 + 按钮」
+     整体抬到抬高的雪顶之上（按钮组绝对定位挂在文案下沿，跟着同一段位移走） */
+  .wb-home:has(> .wb-home__scene[data-render="svg"]) .wb-home__hero {
+    padding-bottom: 13vh;
+  }
+}
+
 /* 减少动效：花瓣全部停掉，只保留静态山景、樱花枝与提亮层 */
 @media (prefers-reduced-motion: reduce) {
   .wb-scene__petal {
