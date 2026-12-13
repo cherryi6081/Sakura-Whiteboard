@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import type { NextFunction, Request, Response } from 'express';
 import { isLibraryCatalogSlug, libraryPackIdOfSlug } from '@whiteboard/shared';
-import { identityOf } from '../../auth/identity.js';
+import { identityOf, type Identity } from '../../auth/identity.js';
 import { issueGuestCookie } from '../../auth/guestCookie.js';
 import { GUEST_BOARD_RETENTION_DAYS } from '../../domain/retention.js';
 import { pool } from '../../infra/db.js';
@@ -35,49 +35,57 @@ function scopeOf(req: Request): Scope {
   return 'none';
 }
 
+export type LibraryThemesReply = {
+  scope: Scope;
+  items: Array<{ slug: string; addedAt: string }>;
+  expiresAt: string | null;
+};
+
+/** 已添加的目录项 slug；单独接口与 `/library/bootstrap` 共用同一份查询。 */
+export async function loadLibraryThemes(identity: Identity): Promise<LibraryThemesReply> {
+  if (identity.userId) {
+    const { rows } = await pool.query<{ theme_slug: string; added_at: string }>(
+      `select theme_slug, added_at::text as added_at
+         from user_library_themes
+        where user_id = $1
+        order by added_at`,
+      [identity.userId],
+    );
+    return {
+      scope: 'user',
+      items: rows.map((row) => ({ slug: row.theme_slug, addedAt: row.added_at })),
+      expiresAt: null,
+    };
+  }
+
+  if (identity.guestId) {
+    await pool.query('delete from guest_library_themes where guest_id = $1 and expires_at <= now()', [
+      identity.guestId,
+    ]);
+    const { rows } = await pool.query<{ theme_slug: string; added_at: string; expires_at: string }>(
+      `select theme_slug, added_at::text as added_at, expires_at::text as expires_at
+         from guest_library_themes
+        where guest_id = $1 and expires_at > now()
+        order by added_at`,
+      [identity.guestId],
+    );
+    const expiresAt = rows.length
+      ? rows.map((row) => row.expires_at).sort()[0] ?? null
+      : null;
+    return {
+      scope: 'guest',
+      items: rows.map((row) => ({ slug: row.theme_slug, addedAt: row.added_at })),
+      expiresAt,
+    };
+  }
+
+  return { scope: 'none', items: [], expiresAt: null };
+}
+
 libraryThemesRouter.get(
   '/library/themes',
   handle(async (req, res) => {
-    const identity = identityOf(req);
-    if (identity.userId) {
-      const { rows } = await pool.query<{ theme_slug: string; added_at: string }>(
-        `select theme_slug, added_at::text as added_at
-           from user_library_themes
-          where user_id = $1
-          order by added_at`,
-        [identity.userId],
-      );
-      res.json({
-        scope: 'user',
-        items: rows.map((row) => ({ slug: row.theme_slug, addedAt: row.added_at })),
-        expiresAt: null,
-      });
-      return;
-    }
-
-    if (identity.guestId) {
-      await pool.query('delete from guest_library_themes where guest_id = $1 and expires_at <= now()', [
-        identity.guestId,
-      ]);
-      const { rows } = await pool.query<{ theme_slug: string; added_at: string; expires_at: string }>(
-        `select theme_slug, added_at::text as added_at, expires_at::text as expires_at
-           from guest_library_themes
-          where guest_id = $1 and expires_at > now()
-          order by added_at`,
-        [identity.guestId],
-      );
-      const expiresAt = rows.length
-        ? rows.map((row) => row.expires_at).sort()[0] ?? null
-        : null;
-      res.json({
-        scope: 'guest',
-        items: rows.map((row) => ({ slug: row.theme_slug, addedAt: row.added_at })),
-        expiresAt,
-      });
-      return;
-    }
-
-    res.json({ scope: 'none', items: [], expiresAt: null });
+    res.json(await loadLibraryThemes(identityOf(req)));
   }),
 );
 

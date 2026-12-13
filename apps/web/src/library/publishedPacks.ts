@@ -46,6 +46,12 @@ export function publishedPacksSnapshot(): PublishedPacksState {
   return state;
 }
 
+/** 用首屏 bootstrap 的结果整体替换公开包与「我的包」。 */
+export function applyPublishedPacks(packs: PublishedLibraryPack[], mine: PublishedLibraryPack[]): void {
+  state = { packs, mine, loaded: true };
+  emit();
+}
+
 export function usePublishedPacks(): PublishedPacksState {
   return useSyncExternalStore(subscribePublishedPacks, publishedPacksSnapshot, publishedPacksSnapshot);
 }

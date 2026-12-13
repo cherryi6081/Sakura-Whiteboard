@@ -216,44 +216,51 @@ const statusSchema = z.object({
 });
 
 /** 公开包列表：已公开的全部包 + 当前身份已添加、即使已下线的包。 */
+export async function loadPublicPacks(identity: Identity) {
+  const { rows } = await pool.query<PackRow>(
+    `select ${PACK_COLUMNS},
+            (select count(*)::int from library_pack_adds a where a.pack_id = p.id) as add_count,
+            false as mine
+       from library_packs p
+      where p.status = 'published'
+         or ($1::uuid is not null and exists (
+               select 1 from library_pack_adds a
+                where a.pack_id = p.id and a.user_id = $1::uuid))
+         or ($2::text is not null and exists (
+               select 1 from library_pack_adds a
+                where a.pack_id = p.id and a.guest_id = $2::text))
+      order by coalesce(p.published_at, p.updated_at) desc, p.created_at desc`,
+    [identity.userId, identity.guestId],
+  );
+  return packViews(rows);
+}
+
+/** 我的包：包含草稿/已下线，供「我的包」显示公开状态。 */
+export async function loadMinePacks(userId: string) {
+  const { rows } = await pool.query<PackRow>(
+    `select ${PACK_COLUMNS},
+            (select count(*)::int from library_pack_adds a where a.pack_id = p.id) as add_count,
+            true as mine
+       from library_packs p
+      where p.owner_id = $1
+      order by p.updated_at desc`,
+    [userId],
+  );
+  return packViews(rows);
+}
+
 libraryPacksRouter.get(
   '/library/packs',
   handle(async (req, res) => {
-    const identity = identityOf(req);
-    const { rows } = await pool.query<PackRow>(
-      `select ${PACK_COLUMNS},
-              (select count(*)::int from library_pack_adds a where a.pack_id = p.id) as add_count,
-              false as mine
-         from library_packs p
-        where p.status = 'published'
-           or ($1::uuid is not null and exists (
-                 select 1 from library_pack_adds a
-                  where a.pack_id = p.id and a.user_id = $1::uuid))
-           or ($2::text is not null and exists (
-                 select 1 from library_pack_adds a
-                  where a.pack_id = p.id and a.guest_id = $2::text))
-        order by coalesce(p.published_at, p.updated_at) desc, p.created_at desc`,
-      [identity.userId, identity.guestId],
-    );
-    res.json({ packs: await packViews(rows) });
+    res.json({ packs: await loadPublicPacks(identityOf(req)) });
   }),
 );
 
-/** 我的包：包含草稿/已下线，供「我的包」显示公开状态。 */
 libraryPacksRouter.get(
   '/library/packs/mine',
   handle(async (req, res) => {
     const identity = requireUser(req);
-    const { rows } = await pool.query<PackRow>(
-      `select ${PACK_COLUMNS},
-              (select count(*)::int from library_pack_adds a where a.pack_id = p.id) as add_count,
-              true as mine
-         from library_packs p
-        where p.owner_id = $1
-        order by p.updated_at desc`,
-      [identity.userId],
-    );
-    res.json({ packs: await packViews(rows) });
+    res.json({ packs: await loadMinePacks(identity.userId) });
   }),
 );
 

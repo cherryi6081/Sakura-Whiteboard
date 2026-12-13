@@ -7,7 +7,13 @@
  * - 移除时顺手删掉本地缓存的缩略图/原图，避免残留。
  */
 import { useSyncExternalStore } from "react";
-import { addLibraryTheme, fetchLibraryThemes, removeLibraryTheme, type LibraryThemeScope } from "./libraryApi";
+import {
+  addLibraryTheme,
+  fetchLibraryThemes,
+  removeLibraryTheme,
+  type LibraryThemeScope,
+  type LibraryThemesPayload,
+} from "./libraryApi";
 import { catalogThemeOfSlug, loadCatalogThemes } from "./emoji/handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./emoji/store";
 import { loadPublishedPacks, publishedThemeOfSlug } from "./publishedPacks";
@@ -89,38 +95,50 @@ export function loadInstalledThemes(force = false): Promise<void> {
     const [result] = await Promise.all([fetchLibraryThemes(), loadPublishedPacks(force)]);
     if (seq !== requestSeq) return;
     if (result.ok) {
-      const items = result.data.items ?? [];
-      // 已添加的目录包需要完整素材清单才能进画板侧栏；目录单独成 chunk，
-      // 这里只在确实有目录项时才把它拉下来（未添加过则不加载）。
-      if (items.length) {
-        try {
-          await loadCatalogThemes();
-        } catch (err) {
-          console.warn("[library] 目录加载失败", err);
-        }
-        if (seq !== requestSeq) return;
-      }
-      const addedAt: Record<string, number> = {};
-      for (const item of items) {
-        const at = Date.parse(item.addedAt);
-        if (Number.isFinite(at)) addedAt[item.slug] = at;
-      }
-      state = {
-        scope: result.data.scope,
-        slugs: items.map((item) => item.slug),
-        addedAt,
-        expiresAt: result.data.expiresAt,
-        loaded: true,
-      };
+      await applyInstalledThemes(result.data, () => seq !== requestSeq);
     } else {
       // 网络/服务端异常时不清空已有状态，避免侧栏主题瞬间消失
       state = { ...state, loaded: true };
+      emit();
     }
-    emit();
   })().finally(() => {
     if (seq === requestSeq) inflight = null;
   });
   return inflight;
+}
+
+/**
+ * 用服务端响应替换「已添加的目录项」。单独接口与首屏 bootstrap 共用，
+ * `isStale` 用于在目录 chunk 加载完之后丢弃过期响应。
+ */
+export async function applyInstalledThemes(
+  payload: LibraryThemesPayload,
+  isStale: () => boolean = () => false,
+): Promise<void> {
+  const items = payload.items ?? [];
+  // 已添加的目录包需要完整素材清单才能进画板侧栏；目录单独成 chunk，
+  // 这里只在确实有目录项时才把它拉下来（未添加过则不加载）。
+  if (items.length) {
+    try {
+      await loadCatalogThemes();
+    } catch (err) {
+      console.warn("[library] 目录加载失败", err);
+    }
+    if (isStale()) return;
+  }
+  const addedAt: Record<string, number> = {};
+  for (const item of items) {
+    const at = Date.parse(item.addedAt);
+    if (Number.isFinite(at)) addedAt[item.slug] = at;
+  }
+  state = {
+    scope: payload.scope,
+    slugs: items.map((item) => item.slug),
+    addedAt,
+    expiresAt: payload.expiresAt,
+    loaded: true,
+  };
+  emit();
 }
 
 export async function addInstalledCatalogTheme(slug: string): Promise<void> {

@@ -26,6 +26,7 @@ import { spacesRouter } from './routes/spaces.js';
 import { libraryThemesRouter } from './routes/libraryThemes.js';
 import { libraryFontsRouter } from './routes/libraryFonts.js';
 import { libraryPacksRouter } from './routes/libraryPacks.js';
+import { libraryBootstrapRouter } from './routes/libraryBootstrap.js';
 import { commentsRouter } from './routes/comments.js';
 import { notificationsRouter } from './routes/notifications.js';
 import { attachIdentity } from '../auth/identity.js';
@@ -121,6 +122,8 @@ export function createApp() {
   app.use('/api', libraryThemesRouter);
   app.use('/api', libraryFontsRouter);
   app.use('/api', libraryPacksRouter);
+  // 素材册首屏聚合：一次往返拿齐已添加目录项 / 公开包 / 我的包 / 已添加字体
+  app.use('/api', libraryBootstrapRouter);
   app.use('/api', notificationsRouter);
   // 评论：/boards/:id/comments 需要在 boardsRouter 之前匹配
   app.use('/api', commentsRouter);

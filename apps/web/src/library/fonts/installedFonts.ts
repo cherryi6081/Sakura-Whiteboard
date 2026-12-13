@@ -14,6 +14,7 @@ import {
   fetchLibraryFonts,
   removeLibraryFont,
   type LibraryFontScope,
+  type LibraryFontsPayload,
 } from "./fontsApi";
 
 /** 账号最多同时添加的字体数：每款字体动辄几 MB，限制数量避免一次性拉满字形 */
@@ -70,28 +71,34 @@ export function loadInstalledFonts(force = false): Promise<void> {
     const result = await fetchLibraryFonts();
     if (seq !== requestSeq) return;
     if (result.ok) {
-      const items = result.data.items ?? [];
-      const addedAt: Record<string, number> = {};
-      for (const item of items) {
-        const at = Date.parse(item.addedAt);
-        if (Number.isFinite(at)) addedAt[item.slug] = at;
-      }
-      state = {
-        scope: result.data.scope,
-        slugs: items.map((item) => item.slug),
-        addedAt,
-        expiresAt: result.data.expiresAt,
-        loaded: true,
-      };
+      applyInstalledFonts(result.data);
     } else {
       // 网络/服务端异常时不清空已有状态，避免画板字体瞬间消失
       state = { ...state, loaded: true };
+      emit();
     }
-    emit();
   })().finally(() => {
     if (seq === requestSeq) inflight = null;
   });
   return inflight;
+}
+
+/** 用服务端响应替换已添加字体；单独接口与首屏 bootstrap 共用。 */
+export function applyInstalledFonts(payload: LibraryFontsPayload): void {
+  const items = payload.items ?? [];
+  const addedAt: Record<string, number> = {};
+  for (const item of items) {
+    const at = Date.parse(item.addedAt);
+    if (Number.isFinite(at)) addedAt[item.slug] = at;
+  }
+  state = {
+    scope: payload.scope,
+    slugs: items.map((item) => item.slug),
+    addedAt,
+    expiresAt: payload.expiresAt,
+    loaded: true,
+  };
+  emit();
 }
 
 export async function addInstalledFont(slug: string): Promise<void> {

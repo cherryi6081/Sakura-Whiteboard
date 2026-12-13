@@ -21,7 +21,6 @@ import { FONT_COUNT } from "../fonts/fontCount.generated";
 import {
   MAX_INSTALLED_FONTS,
   addInstalledFont,
-  loadInstalledFonts,
   removeInstalledFont,
   useInstalledFonts,
 } from "../fonts/installedFonts";
@@ -56,10 +55,10 @@ import {
 } from "./libraryPageModel";
 import {
   addInstalledCatalogTheme,
-  loadInstalledThemes,
   removeInstalledCatalogTheme,
   useInstalledCatalog,
 } from "../installedCatalog";
+import { loadLibraryBootstrap } from "../libraryBootstrap";
 import {
   loadMyPublishedPacks,
   loadPublishedPacks,
@@ -1004,12 +1003,9 @@ export function LibraryPage({ from, initialScope }: Props) {
   useEffect(() => deferAfterPaint(() => setBackingMap(readBackingMap())), []);
 
   useEffect(() => subscribeExtraThemes(() => setReloadKey((value) => value + 1)), []);
-  // 账号/游客已添加的目录项、公开包与字体：进页拉一次，登录态切换后刷新页面即可对齐
-  useEffect(() => {
-    void loadInstalledThemes();
-    void loadMyPublishedPacks();
-    void loadInstalledFonts();
-  }, []);
+  // 已添加的目录项 / 公开包 / 我的包 / 已添加字体合并成一次 bootstrap，
+  // 并且等首帧绘制之后再发：不再和入口 JS / CSS 抢带宽。
+  useEffect(() => deferAfterPaint(() => void loadLibraryBootstrap()), []);
 
   const catalogPacks = useMemo(() => {
     if (catalogFull) return buildPacks(catalogFull, []);
