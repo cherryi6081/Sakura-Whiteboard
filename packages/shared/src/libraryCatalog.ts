@@ -125,6 +125,13 @@ export const LIBRARY_CATALOG_SLUGS = [
   'l1132',
   'l1168',
   'tomogames-yukkuri-3',
+  // 2026-12-13 从 12-13 手帐素材导入的六个手账素材包
+  'cat-hand-gestures',
+  'color-pop-alphabet',
+  'splash-watercolor-deco',
+  'sanrio-pitatto-friends',
+  'l1156',
+  'miffy-daily-onomatopoeia',
 ] as const;
 
 export type LibraryCatalogSlug = (typeof LIBRARY_CATALOG_SLUGS)[number];
