@@ -1793,6 +1793,18 @@ body:has(.wb-home) {
     height: calc(0.371111 * min(56.25vw, 100dvh) * var(--stage-zoom));
   }
 
+  /* 野鹤：竖屏里鹤仍按 vh 取值（390×844 下 68px），而山体水线以上只剩 109px，
+     鹤几乎和整座山一样高。这里把鹤高改成与山体同源：山体高 358/900 个舞台高，
+     桌面鹤高约为山体的 25%，即 0.1 × 舞台高，再乘山体放大系数 --stage-zoom，
+     鹤与山始终同比例；后一只沿用原主次 0.83（0.083）。 */
+  .wb-home__scene[data-render="svg"] .wb-scene__crane {
+    --crane-h: calc(var(--stage-h) * var(--stage-zoom) * 0.1);
+  }
+
+  .wb-home__scene[data-render="svg"] .wb-scene__crane--trail {
+    --crane-h: calc(var(--stage-h) * var(--stage-zoom) * 0.083);
+  }
+
   /* 文案上移：hero 仍是视口居中的 flex 容器，多出的下内边距把「标题 + 副标题 + 按钮」
      整体抬到抬高的雪顶之上（按钮组绝对定位挂在文案下沿，跟着同一段位移走） */
   .wb-home:has(> .wb-home__scene[data-render="svg"]) .wb-home__hero {
