@@ -34,6 +34,7 @@ const CATALOG_FILE = /^handbook\/([^/]+)\/(\d+)\.(?:png|jpe?g|webp|gif)$/i;
  *
  * 首屏卡片只取每包前四张封面；以前要先用 fetch 拉原图再在 canvas 里缩，
  * 一次开页就是上百张大图的传输与解码。静态缩略图让封面直接走 `<img loading="lazy">`。
+ * 卡片现在优先用 `catalogCoverUrl` 的归一化封面，这里作为产物缺失时的兜底。
  */
 export function catalogThumbUrl(asset: EmojiAsset): string | null {
   if (asset.source !== "catalog" || !asset.file) return null;
@@ -41,6 +42,20 @@ export function catalogThumbUrl(asset: EmojiAsset): string | null {
   if (!match) return null;
   const base = import.meta.env.BASE_URL || "/";
   return `${base}handbook-thumbs/${match[1]}/${match[2]}.webp`;
+}
+
+/**
+ * 目录包卡片的归一化封面（构建期 256px WebP）。
+ *
+ * 和详情页 `fit:` 缩略图同一套包围盒规则（`scripts/covers/build_catalog_covers.py`），
+ * 卡片直接吃静态图，不再在首屏后 fetch 原图重算——一次开页能省下上百张原图。
+ */
+export function catalogCoverUrl(asset: EmojiAsset): string | null {
+  if (asset.source !== "catalog" || !asset.file) return null;
+  const match = CATALOG_FILE.exec(asset.file);
+  if (!match) return null;
+  const base = import.meta.env.BASE_URL || "/";
+  return `${base}handbook-covers/${match[1]}/${match[2]}.webp`;
 }
 
 /** 原图 Blob：内置抓静态文件，导入/下载读 IndexedDB；preferRaw 时优先取未压缩原件 */

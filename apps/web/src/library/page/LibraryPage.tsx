@@ -25,7 +25,7 @@ import {
   removeInstalledFont,
   useInstalledFonts,
 } from "../fonts/installedFonts";
-import { catalogThumbUrl, downloadEmojiAsset } from "../emoji/assets";
+import { catalogCoverUrl, catalogThumbUrl, downloadEmojiAsset } from "../emoji/assets";
 import { formatMB, listThemes, themeOfSlug } from "../emoji/themes";
 import { loadCatalogThemes } from "../emoji/handbookCatalog";
 import { CATALOG_INDEX } from "../emoji/handbookCatalog.index.generated";
@@ -220,47 +220,6 @@ function formatBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-/** 首屏绘制之后再开始封面归一化补全，避免和 FCP 抢主线程 */
-function useAfterFirstPaint(): boolean {
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    let observer: PerformanceObserver | null = null;
-    let fallback: number | null = null;
-    let started = false;
-    const start = () => {
-      if (started || cancelled) return;
-      started = true;
-      observer?.disconnect();
-      observer = null;
-      if (fallback !== null) {
-        window.clearTimeout(fallback);
-        fallback = null;
-      }
-      setReady(true);
-    };
-    try {
-      if (performance.getEntriesByName("first-contentful-paint").length) {
-        start();
-      } else {
-        observer = new PerformanceObserver((list) => {
-          if (list.getEntries().some((entry) => entry.name === "first-contentful-paint")) start();
-        });
-        observer.observe({ type: "paint", buffered: true });
-      }
-    } catch {
-      start();
-    }
-    if (!started) fallback = window.setTimeout(start, 2000);
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      if (fallback !== null) window.clearTimeout(fallback);
-    };
-  }, []);
-  return ready;
-}
-
 /** 导入 / 公开包没有构建期缩略图：沿用运行时生成（eager，因为封面在首屏） */
 function RuntimeCoverAsset({ asset }: { asset: EmojiAsset }) {
   const { url, holderRef } = useEmojiThumb(asset, true);
@@ -273,38 +232,36 @@ function RuntimeCoverAsset({ asset }: { asset: EmojiAsset }) {
   );
 }
 
-/** 目录包封面直接用构建期 128px WebP，懒加载；文件缺失时回退运行时缩略图。
- *  首屏之后、卡片可见时换成按内容包围盒归一化的缩略图（复用详情页的 fit: 缓存）。 */
-function CatalogCoverAsset({ asset, src, normalize }: { asset: EmojiAsset; src: string; normalize: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const detail = useEmojiDetailThumb(asset, normalize, true);
-  if (failed) return <RuntimeCoverAsset asset={asset} />;
-  const fitUrl = detail.thumb?.url;
+/** 目录包封面直接用构建期 256px 归一化 WebP，懒加载；产物缺失时依次回退 128px
+ *  静态缩略图与运行时缩略图。归一化已挪到构建期，卡片不再 fetch 原图。 */
+function CatalogCoverAsset({ asset, cover, thumb }: { asset: EmojiAsset; cover: string; thumb: string }) {
+  const [missing, setMissing] = useState(0);
+  if (missing > 1) return <RuntimeCoverAsset asset={asset} />;
   return (
     <span className="wb-libpage__cell">
-      <span className="wb-libpage__cellinner" ref={detail.setHolder}>
+      <span className="wb-libpage__cellinner">
         <img
-          src={fitUrl ?? src}
+          src={missing ? thumb : cover}
           alt=""
           width={128}
           height={128}
           loading="lazy"
           decoding="async"
           draggable={false}
-          onError={fitUrl ? undefined : () => setFailed(true)}
+          onError={() => setMissing((count) => count + 1)}
         />
       </span>
     </span>
   );
 }
 
-function CoverAsset({ asset, normalize }: { asset: EmojiAsset; normalize: boolean }) {
-  const staticUrl = catalogThumbUrl(asset);
-  if (staticUrl) return <CatalogCoverAsset asset={asset} src={staticUrl} normalize={normalize} />;
-  return <RuntimeCoverAsset asset={asset} />;
+function CoverAsset({ asset }: { asset: EmojiAsset }) {
+  const thumb = catalogThumbUrl(asset);
+  if (!thumb) return <RuntimeCoverAsset asset={asset} />;
+  return <CatalogCoverAsset asset={asset} cover={catalogCoverUrl(asset) ?? thumb} thumb={thumb} />;
 }
 
-function PackCover({ pack, normalizeCovers = false }: { pack: LibraryPack; normalizeCovers?: boolean }) {
+function PackCover({ pack }: { pack: LibraryPack }) {
   const assets = pack.coverAssets;
   // 模板封面是补全阶段生成的 data URL；还没补全时先占位，避免在 render 里现算 SVG。
   // 每个格子始终垫一层中性骨架：封面图由 key 绑定到「本格 + 本图」，换图时重建
@@ -342,7 +299,7 @@ function PackCover({ pack, normalizeCovers = false }: { pack: LibraryPack; norma
           return <span className="wb-libpage__cell" key={index}><span className="wb-libpage__ph" /></span>;
         }
         const asset = assets[index % assets.length];
-        return <CoverAsset key={`${index}-${asset.id}`} asset={asset} normalize={normalizeCovers} />;
+        return <CoverAsset key={`${index}-${asset.id}`} asset={asset} />;
       })}
     </>
   );
@@ -362,7 +319,6 @@ function PackCard({
   compact = false,
   backing,
   onToggleBacking,
-  normalizeCovers = false,
 }: {
   pack: LibraryPack;
   onOpen: () => void;
@@ -377,7 +333,6 @@ function PackCard({
   compact?: boolean;
   backing: ThumbBacking;
   onToggleBacking: () => void;
-  normalizeCovers?: boolean;
 }) {
   const published = pack.publishStatus === "published";
   return (
@@ -399,7 +354,7 @@ function PackCard({
             ) : null}
           </span>
           {pack.animated ? <span className="wb-libpage__packgif">GIF</span> : null}
-          <PackCover pack={pack} normalizeCovers={normalizeCovers} />
+          <PackCover pack={pack} />
         </span>
         <span className="wb-libpage__packbody">
           <span className="wb-libpage__packname">{pack.name}</span>
@@ -950,8 +905,6 @@ export function LibraryPage({ from, initialScope }: Props) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [loadError, setLoadError] = useState("未知错误");
   const [reloadKey, setReloadKey] = useState(0);
-  /** 封面归一化补全开关：首屏绘制完后才打开，静态封面继续负责 FCP */
-  const coverFillReady = useAfterFirstPaint();
 
   const [view, setView] = useState<ViewMode>("catalog");
   const [query, setQuery] = useState("");
@@ -1960,7 +1913,6 @@ export function LibraryPage({ from, initialScope }: Props) {
                       key={pack.id}
                       pack={pack}
                       compact
-                      normalizeCovers={coverFillReady}
                       backing={backingOf(pack.id)}
                       onToggleBacking={() => toggleBacking(pack.id)}
                       installed={pack.slug ? installedSlugs.has(pack.slug) : true}
@@ -2105,7 +2057,6 @@ export function LibraryPage({ from, initialScope }: Props) {
                       <PackCard
                         key={card.pack.id}
                         pack={card.pack}
-                        normalizeCovers={coverFillReady}
                         backing={backingOf(card.pack.id)}
                         onToggleBacking={() => toggleBacking(card.pack.id)}
                         installed={card.pack.slug ? installedSlugs.has(card.pack.slug) : true}
