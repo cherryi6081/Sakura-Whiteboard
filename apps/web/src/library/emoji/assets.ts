@@ -5,7 +5,6 @@
  * - 插入画布时把原图转成 dataURL，GIF 保留原始字节与 mime，动画由画布叠加层播放。
  */
 import type { RefObject } from "react";
-import { CaptureUpdateAction } from "@excalidraw/excalidraw";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { getOriginal, getThumb, putThumb, thumbCacheKey } from "./store";
 import { bakeFitThumb, type FitFrame } from "./fitThumbCore";
@@ -447,6 +446,8 @@ export async function insertEmojiAsset(
     width,
     height,
   });
+  // Excalidraw 只在真正插入时才需要：动态取，避免素材册首屏为它解析 1.1MB
+  const { CaptureUpdateAction } = await import("@excalidraw/excalidraw");
   // 先放元素再 addFiles：库的 addFiles 末尾会立刻扫一遍场景里的图片元素并解码，
   // 反过来的话扫描时新元素还没进场景，只能等节流的兜底刷新，会先闪一段灰底占位。
   api.updateScene({
@@ -502,6 +503,7 @@ export async function insertEmojiPack(
   });
 
   // 与单张插入同理：元素先进场景，addFiles 的解码扫描才能覆盖到这批新图
+  const { CaptureUpdateAction } = await import("@excalidraw/excalidraw");
   api.updateScene({
     elements: [...api.getSceneElements(), ...elements],
     captureUpdate: CaptureUpdateAction.IMMEDIATELY,

@@ -4,10 +4,10 @@
  * 服务端只存 slug（登录账号永久、游客 `wb_gid` 30 天），这里负责：
  * - 启动/进页时拉取一次，供字体素材页与画板注册使用；
  * - 添加/移除后立即更新并通知订阅者；
- * - 画板在 Excalidraw 首次渲染前用 `installedFontItems()` 取条目注册字体。
+ * - 画板在 Excalidraw 首次渲染前用 `installedFontSlugs()` + 字体目录取条目注册字体。
  */
 import { useSyncExternalStore } from "react";
-import { MAX_LIBRARY_FONTS } from "@whiteboard/shared";
+import { MAX_LIBRARY_FONTS } from "@whiteboard/shared/light";
 import {
   addLibraryFont,
   addLibraryFontsBatch,
@@ -15,7 +15,6 @@ import {
   removeLibraryFont,
   type LibraryFontScope,
 } from "./fontsApi";
-import { FONTS, type FontItem } from "./catalog";
 
 /** 账号最多同时添加的字体数：每款字体动辄几 MB，限制数量避免一次性拉满字形 */
 export const MAX_INSTALLED_FONTS = MAX_LIBRARY_FONTS;
@@ -58,12 +57,9 @@ export function isFontInstalled(slug: string): boolean {
   return state.slugs.includes(slug);
 }
 
-/** 已添加的字体，按服务端返回顺序；画板注册直接使用这个结果 */
-export function installedFontItems(): FontItem[] {
-  const byId = new Map(FONTS.map((font) => [font.id, font]));
-  return state.slugs
-    .map((slug) => byId.get(slug))
-    .filter((font): font is FontItem => Boolean(font));
+/** 已添加的字体 slug（按服务端返回顺序）；条目本身由调用方按需查字体目录 */
+export function installedFontSlugs(): string[] {
+  return state.slugs;
 }
 
 /** 启动/进页时拉取；force 用于登录态切换后重新对齐 */

@@ -21,7 +21,8 @@ import type { FontMetadata } from "@excalidraw/excalidraw";
 import type { LibraryFont } from "@whiteboard/shared";
 import { withBoardFontUris } from "./boardFontUrls";
 import { ensureFontFaceStyles } from "./fontFaces";
-import { installedFontItems, loadInstalledFonts } from "./installedFonts";
+import { FONTS } from "./fontItems";
+import { installedFontSlugs, loadInstalledFonts } from "./installedFonts";
 
 /** 避开 Excalidraw 内置 id（1..9、100、1000） */
 export const BASE_FONT_ID = 10000;
@@ -150,7 +151,10 @@ export async function prepareBoardFonts(): Promise<void> {
   } finally {
     if (timer !== null) clearTimeout(timer);
   }
-  const fonts = installedFontItems();
+  const bySlug = new Map(FONTS.map((font) => [font.id, font]));
+  const fonts = installedFontSlugs()
+    .map((slug) => bySlug.get(slug))
+    .filter((font): font is (typeof FONTS)[number] => Boolean(font));
   if (fonts.length === 0) return;
   ensureFontFaceStyles(fonts);
   registerAccountFonts(fonts);

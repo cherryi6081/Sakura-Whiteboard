@@ -5,7 +5,7 @@
  * 文本会由 convert 绑定到容器上，箭头会按 start/end 建立绑定并重算 focus/gap。
  * 因此每个模板插入画板后都是原生元素（可单独选中、改字、改色、解组）。
  */
-import { convertToExcalidrawElements } from "@excalidraw/excalidraw";
+import type { convertToExcalidrawElements } from "@excalidraw/excalidraw";
 import { FONT, STROKE, type Palette } from "./spec";
 
 export type Skeleton = NonNullable<Parameters<typeof convertToExcalidrawElements>[0]>[number];

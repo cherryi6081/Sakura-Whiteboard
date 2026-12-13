@@ -4,6 +4,7 @@ export * from './password.js';
 export * from './spaces.js';
 export * from './capacity.js';
 export * from './libraryCatalog.js';
+export * from './libraryFontMeta.js';
 export * from './libraryFonts.js';
 export * from './aiDiagram.js';
 

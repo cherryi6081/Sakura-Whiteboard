@@ -1,14 +1,11 @@
 /**
- * 素材册「字体素材」分类的字体目录。
+ * 素材册「字体素材」分类的展示元数据。
  *
  * 字体条目与 slug 白名单以 `@whiteboard/shared` 的 `LIBRARY_FONTS` 为唯一真源，
- * 服务端只接受白名单 slug；这里只补页面展示需要的 id / 分类条与筛选函数。
+ * 但那份数据约 990KB，**不在本模块**引用：这里只保留分类条、筛选函数与类型，
+ * 条目数组由 `fontItems.ts` 提供并按需加载，首帧计数读 `fontCount.generated`。
  */
-import {
-  LIBRARY_FONTS,
-  type LibraryFont,
-  type LibraryFontCategory,
-} from "@whiteboard/shared";
+import type { LibraryFont, LibraryFontCategory } from "@whiteboard/shared";
 
 export type FontCategory = LibraryFontCategory;
 export type FontScope = "all" | FontCategory;
@@ -35,9 +32,6 @@ export const FONT_CATEGORIES: Array<{ id: FontScope; label: string }> = [
   { id: "display", label: FONT_CATEGORY_LABEL.display },
   { id: "mono", label: FONT_CATEGORY_LABEL.mono },
 ];
-
-/** 字体文件稍后上传：目录为空时页面自动落到空状态。 */
-export const FONTS: FontItem[] = LIBRARY_FONTS.map((font) => ({ ...font, id: font.slug }));
 
 export function countFonts(fonts: readonly FontItem[], scope: FontScope): number {
   return scope === "all" ? fonts.length : fonts.filter((font) => font.category === scope).length;

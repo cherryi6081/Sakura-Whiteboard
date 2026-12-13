@@ -15,7 +15,11 @@ export default defineConfig(({ mode }) => {
     resolve: {
       dedupe: ["react", "react-dom"],
       alias: {
-        // workspace 包直接指向 TS 源码，避免依赖 npm 生成的 junction 是否可解析
+        // workspace 包直接指向 TS 源码，避免依赖 npm 生成的 junction 是否可解析。
+        // 长的 key 必须排在前面：rollup alias 按前缀匹配。
+        "@whiteboard/shared/light": fileURLToPath(
+          new URL("../../packages/shared/src/light.ts", import.meta.url),
+        ),
         "@whiteboard/shared": fileURLToPath(new URL("../../packages/shared/src/index.ts", import.meta.url)),
       },
     },

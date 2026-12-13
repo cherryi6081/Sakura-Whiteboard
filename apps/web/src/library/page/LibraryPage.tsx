@@ -14,10 +14,10 @@ import sakuraMark from "../../assets/sakura-mark-512.webp";
 import { CAT_LABEL } from "../catalog";
 import {
   FONT_CATEGORY_LABEL,
-  FONTS,
   filterFonts,
   type FontItem,
 } from "../fonts/catalog";
+import { FONT_COUNT } from "../fonts/fontCount.generated";
 import {
   MAX_INSTALLED_FONTS,
   addInstalledFont,
@@ -943,11 +943,30 @@ export function LibraryPage({ from, initialScope }: Props) {
     [installedFonts.slugs],
   );
   const fontAtCap = installedFonts.slugs.length >= MAX_INSTALLED_FONTS;
+  /**
+   * 489 款字体目录约 990KB：首帧只显示 `FONT_COUNT` 统计，
+   * 卡片数据等首帧后再动态取（字体卡片排在全部主题包之后，不影响首屏 24 张）。
+   */
+  const [fonts, setFonts] = useState<FontItem[]>([]);
 
   const sortRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const canInsert = isBoardReturnPath(from);
+
+  // 字体目录体积大：首帧后空闲再拉，避免和首屏渲染挤在同一个任务里
+  useEffect(() => {
+    let cancelled = false;
+    const cancel = deferAfterPaint(() => {
+      void import("../fonts/fontItems").then((mod) => {
+        if (!cancelled) setFonts(mod.FONTS);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancel();
+    };
+  }, []);
 
   // 素材册可能开在独立窗口：窗口标题要和画板区分开，切回画板窗口时标题保持原样
   useEffect(() => {
@@ -1175,8 +1194,8 @@ export function LibraryPage({ from, initialScope }: Props) {
   /** 只有素材册的「全部类型 / 字体素材」展示字体；收藏与我包仍是主题包 */
   const visibleFonts = useMemo(() => {
     if (view !== "catalog" || (scope !== "all" && scope !== "font")) return [];
-    return sortFonts(filterFonts(FONTS, "all", query), sort);
-  }, [view, scope, query, sort]);
+    return sortFonts(filterFonts(fonts, "all", query), sort);
+  }, [fonts, view, scope, query, sort]);
 
   const cards = useMemo<
     Array<{ kind: "pack"; pack: LibraryPack } | { kind: "font"; font: FontItem }>
@@ -1190,8 +1209,8 @@ export function LibraryPage({ from, initialScope }: Props) {
   const shownCards = useMemo(() => cards.slice(0, visibleCards), [cards, visibleCards]);
 
   const activeFont = useMemo(
-    () => (activeFontId ? FONTS.find((font) => font.id === activeFontId) ?? null : null),
-    [activeFontId],
+    () => (activeFontId ? fonts.find((font) => font.id === activeFontId) ?? null : null),
+    [activeFontId, fonts],
   );
 
   const selected = useMemo(() => {
@@ -1225,9 +1244,9 @@ export function LibraryPage({ from, initialScope }: Props) {
 
   /** 分类条计数：素材册的「全部类型」把字体也算进去 */
   const scopeCount = (id: Scope): number => {
-    if (id === "font") return view === "catalog" ? FONTS.length : 0;
+    if (id === "font") return view === "catalog" ? FONT_COUNT : 0;
     const packs = countPacks(viewPacks, id);
-    return id === "all" && view === "catalog" ? packs + FONTS.length : packs;
+    return id === "all" && view === "catalog" ? packs + FONT_COUNT : packs;
   };
 
   useEffect(() => {
@@ -1532,7 +1551,7 @@ export function LibraryPage({ from, initialScope }: Props) {
       <div className="wb-libpage__headstats">
         <span><b>{viewPacks.length}</b>主题包</span>
         <span><b>{totalEntries}</b>素材条目</span>
-        <span><b>{FONTS.length}</b>款字体</span>
+        <span><b>{FONT_COUNT}</b>款字体</span>
         <span><b>{totalBytes ? totalSizeMB : "0"}</b>MB</span>
       </div>
     </div>
@@ -1934,7 +1953,7 @@ export function LibraryPage({ from, initialScope }: Props) {
             {pageHead}
             {viewBar}
             {/* 空册不渲染筛选条：搜索 / 分类 / 排序在没有素材时都是死控件 */}
-            {viewPacks.length > 0 || (view === "catalog" && FONTS.length > 0) ? filterBar : null}
+            {viewPacks.length > 0 || (view === "catalog" && FONT_COUNT > 0) ? filterBar : null}
 
             {status === "loading" ? <PackSkeleton /> : null}
 
@@ -1966,7 +1985,7 @@ export function LibraryPage({ from, initialScope }: Props) {
 
             {status === "ready" &&
             viewPacks.length === 0 &&
-            (view !== "catalog" || FONTS.length === 0) ? (
+            (view !== "catalog" || FONT_COUNT === 0) ? (
               <div className="wb-libpage__statewrap">
                 <StateBlock
                   icon={<IconImage />}
@@ -1994,7 +2013,7 @@ export function LibraryPage({ from, initialScope }: Props) {
 
             {status === "ready" &&
             cards.length === 0 &&
-            (viewPacks.length > 0 || (view === "catalog" && FONTS.length > 0)) ? (
+            (viewPacks.length > 0 || (view === "catalog" && FONT_COUNT > 0)) ? (
               <div className="wb-libpage__statewrap">
                 <StateBlock
                   icon={<IconSearch />}

@@ -5,7 +5,7 @@
  * 公开包素材用服务端 Raw 地址（`EmojiAsset.url`），不复制进 IndexedDB。
  */
 import { useSyncExternalStore } from "react";
-import { libraryPackIdOfSlug } from "@whiteboard/shared";
+import { libraryPackIdOfSlug } from "@whiteboard/shared/light";
 import { isHandbookCategorySlug } from "./emoji/categories";
 import type { EmojiAsset, EmojiTheme } from "./emoji/types";
 import {

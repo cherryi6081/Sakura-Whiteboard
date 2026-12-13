@@ -8,7 +8,8 @@
  * 2. 合并进 `scripts/fonts/catalog.json`：同 slug 原位替换，新字体追加并分配稳定
  *    `excalidrawId`（10000 起，只增不减，保证画板里的数字 id 永远指向同一款字体）；
  * 3. 用 catalog.json 重写 `packages/shared/src/libraryFonts.ts` 里
- *    `BEGIN/END GENERATED FONTS` 之间的数组。
+ *    `BEGIN/END GENERATED FONTS` 之间的数组，并同步
+ *    `apps/web/src/library/fonts/fontCount.generated.ts` 的条目数（素材册首帧只读计数）。
  *
  * 用法：
  *   node scripts/fonts/publish_fonts.mjs
@@ -26,6 +27,16 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..");
 const CATALOG_PATH = join(HERE, "catalog.json");
 const SHARED_CATALOG_PATH = join(REPO_ROOT, "packages", "shared", "src", "libraryFonts.ts");
+/** 素材册首帧只读这个计数，避免为显示「多少款字体」把整份目录打进页面 chunk */
+const WEB_FONT_COUNT_PATH = join(
+  REPO_ROOT,
+  "apps",
+  "web",
+  "src",
+  "library",
+  "fonts",
+  "fontCount.generated.ts",
+);
 
 const BEGIN_MARK = "/* BEGIN GENERATED FONTS */";
 const END_MARK = "/* END GENERATED FONTS */";
@@ -173,6 +184,11 @@ function writeSharedCatalog(catalog) {
   writeFileSync(SHARED_CATALOG_PATH, next, "utf8");
 }
 
+function writeWebFontCount(catalog) {
+  const source = `/* 由 scripts/fonts/publish_fonts.mjs 生成，请勿手改。 */\n/** 字体目录条目数：素材册首帧统计与分类计数用它，避免为读一个数字解析整份目录 */\nexport const FONT_COUNT: number = ${catalog.fonts.length};\n`;
+  writeFileSync(WEB_FONT_COUNT_PATH, source, "utf8");
+}
+
 function main() {
   if (!existsSync(MANIFEST_PATH)) fail(`找不到清单 ${MANIFEST_PATH}，请先运行 import_fonts.py`);
   const manifest = JSON.parse(readFileSync(MANIFEST_PATH, "utf8"));
@@ -207,8 +223,9 @@ function main() {
   }
   writeFileSync(CATALOG_PATH, `${JSON.stringify(catalog, null, 2)}\n`, "utf8");
   writeSharedCatalog(catalog);
+  writeWebFontCount(catalog);
   console.log(
-    `[publish-fonts] 完成：catalog ${catalog.fonts.length} 款（新增 ${added}），已重写 libraryFonts.ts 生成区块`,
+    `[publish-fonts] 完成：catalog ${catalog.fonts.length} 款（新增 ${added}），已重写 libraryFonts.ts 生成区块与 fontCount.generated.ts`,
   );
 }
 
