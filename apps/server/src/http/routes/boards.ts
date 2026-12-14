@@ -14,7 +14,7 @@ import { TRASH_RETENTION_DAYS } from '../../domain/retention.js';
 import { ORDER_STEP, materializeRanks, rankBetween } from '../../domain/boardOrder.js';
 import { ensurePersonalSpace, resolveSpaceRole } from '../../domain/spaceAccess.js';
 import { ensureGuestDraftBoard } from '../../domain/guestDraft.js';
-import { latestSnapshot } from '../../domain/boardSnapshots.js';
+import { latestSnapshotSeq, snapshotAtSeq } from '../../domain/boardSnapshots.js';
 import { boardTitleKey, normalizeBoardTitle, uniqueBoardTitle } from '../../domain/boardTitle.js';
 
 /**
@@ -694,6 +694,19 @@ type OpRow = {
 };
 
 /**
+ * 读接口的内容指纹直接取 `last_seq`：`/snapshot` 的元素只由它决定，
+ * `/ops` 的一页还额外取决于 `since`（补拉游标）。
+ * 客户端带 `If-None-Match` 且水位没变时直接 304，省掉整板 JSON 的传输。
+ */
+function contentEtag(kind: 'snapshot' | 'ops', lastSeq: number, since?: number): string {
+  return since === undefined ? `"${kind}-${lastSeq}"` : `"${kind}-${lastSeq}-${since}"`;
+}
+
+function notModified(req: Request, etag: string): boolean {
+  return req.headers['if-none-match'] === etag;
+}
+
+/**
  * 分享授权已收敛到 `wb_share` 会话 cookie（M5-3）；本文件不再读取 token。
  */
 
@@ -706,6 +719,13 @@ boardsRouter.get(
     const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
     const board = access.board;
+
+    const etag = contentEtag('ops', board.last_seq, since);
+    if (notModified(req, etag)) {
+      res.status(304).end();
+      return;
+    }
+    res.setHeader('ETag', etag);
 
     if (needsResync(since, board.last_seq)) {
       res.json({
@@ -772,14 +792,10 @@ boardsRouter.get(
     const boardId = boardIdSchema.parse(req.params.id);
     const access = await resolveBoardAccess(boardId, identityOf(req), await shareSessionOf(req));
     if (!access.ok) throw new AppError(404, 'NOT_FOUND', 'board not found');
-    const { rows } = await pool.query<{ seq: string }>(
-      'select coalesce(max(seq), 0) as seq from board_snapshots where board_id = $1',
-      [boardId],
-    );
     res.json({
       boardId,
       lastSeq: access.board.last_seq,
-      snapshotSeq: Number(rows[0]?.seq ?? 0),
+      snapshotSeq: await latestSnapshotSeq(boardId),
     });
   }),
 );
@@ -797,10 +813,23 @@ boardsRouter.get(
     // 会让快照停在清空前（seq 落后、state 仍是旧元素）。若把旧快照当首帧发出去，
     // 客户端会先画出已被删除的内容、再补拉 delete op 抹掉，表现为“闪一下”。
     // 因此快照落后时直接按元素表现算（与无快照时的回退路径同源，返回 seq = last_seq）。
-    const snapshot = await latestSnapshot(boardId);
-    if (snapshot && snapshot.seq >= board.last_seq) {
-      res.json({ boardId, seq: snapshot.seq, elements: snapshot.elements, fonts: snapshot.fonts });
+    //
+    // 先只读「最新快照的 seq」再决定要不要读 state：以前是 `select seq, state` 一口气
+    // 把整板 JSON 读回来（5k 元素约 2.6MB）再比较，落后时那份读回的数据完全白读。
+    const etag = contentEtag('snapshot', board.last_seq);
+    if (notModified(req, etag)) {
+      res.status(304).end();
       return;
+    }
+    res.setHeader('ETag', etag);
+
+    const snapshotSeq = await latestSnapshotSeq(boardId);
+    if (snapshotSeq >= board.last_seq) {
+      const snapshot = await snapshotAtSeq(boardId, snapshotSeq);
+      if (snapshot) {
+        res.json({ boardId, seq: snapshot.seq, elements: snapshot.elements, fonts: snapshot.fonts });
+        return;
+      }
     }
 
     const { rows } = await pool.query<ElementRow>(

@@ -2930,7 +2930,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
           ) : null}
         </span>
         <span className="wb-board__statusbar-right">
-          <span className="wb-nums">{scene.source === "cache" ? `本地缓存 ${Math.round(scene.loadMs)} 毫秒` : scene.source === "snapshot" ? "服务端快照" : "空场景"}</span>
+          <span className="wb-nums">{scene.source === "cache" ? `本地缓存 ${Math.round(scene.loadMs)} 毫秒` : scene.source === "incremental" ? "缓存 + 增量补拉" : scene.source === "snapshot" ? "服务端快照" : "空场景"}</span>
           <span className="wb-nums">序号 {scene.seq}</span>
         </span>
       </footer>

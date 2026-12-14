@@ -1,5 +1,4 @@
-import type { ElementOp, ElementType } from '@whiteboard/shared';
-import { decideLww } from './lww.js';
+import type { ElementOp, ElementState } from '@whiteboard/shared';
 
 /**
  * 版本历史的纯计算部分（不碰 PG / Redis，便于单测）。
@@ -11,25 +10,21 @@ import { decideLww } from './lww.js';
  * 回滚目标状态的还原 = 最近一份 `seq <= targetSeq` 的快照 + 重放到目标 seq 的 op。
  * 重放必须按原顺序做 LWW 裁决，否则历史上「被 LWW 判负的 stale op」会在回滚时
  * 反过来覆盖胜者，得到一个从未出现过的状态。
+ *
+ * 重放本身已下沉到 `@whiteboard/shared`（客户端增量补拉也用它），这里只做转出，
+ * 保持服务端既有 import 不变；本文件保留回滚差值、内容比较与文案。
  */
 
-export type ElementState = {
-  id: string;
-  type: ElementType;
-  version: number;
-  versionNonce: number;
-  /** 快照和 op 都带；老快照没有该字段时为空串，由调用方用当前值兜底 */
-  zindexKey: string;
-  data: Record<string, unknown>;
-  isDeleted: boolean;
-};
-
-export type HistoryOpRow = {
-  seq: number;
-  kind: string;
-  elementId: string;
-  payload: Record<string, unknown>;
-};
+export {
+  applyHistoryOp,
+  elementStateFromSnapshot,
+  reconstructElements,
+  snapshotElementsFromState,
+  stateFromSnapshot,
+  visibleElements,
+  type ElementState,
+  type HistoryOpRow,
+} from '@whiteboard/shared';
 
 /** 回滚时忽略的易变字段：这些值每次保存都会变，不代表用户可见内容变化 */
 const VOLATILE_ELEMENT_KEYS = new Set(['version', 'versionNonce', 'updated']);
@@ -37,113 +32,6 @@ const VOLATILE_ELEMENT_KEYS = new Set(['version', 'versionNonce', 'updated']);
 function asNumber(value: unknown): number {
   const parsed = typeof value === 'number' ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : 0;
-}
-
-function asElementType(value: unknown): ElementType {
-  return typeof value === 'string' ? (value as ElementType) : 'rectangle';
-}
-
-/** 快照里的元素 → 可比较/可重放的状态。快照不含墓碑，因此一律 isDeleted=false。 */
-export function elementStateFromSnapshot(row: Record<string, unknown>): ElementState | null {
-  const id = typeof row.id === 'string' ? row.id : null;
-  if (!id) return null;
-  const { zindexKey, isDeleted: _isDeleted, ...data } = row;
-  return {
-    id,
-    type: asElementType(row.type),
-    version: Math.max(0, Math.trunc(asNumber(row.version))),
-    versionNonce: Math.max(0, Math.trunc(asNumber(row.versionNonce))),
-    zindexKey: typeof zindexKey === 'string' ? zindexKey : '',
-    data,
-    isDeleted: false,
-  };
-}
-
-export function stateFromSnapshot(elements: readonly Record<string, unknown>[]): Map<string, ElementState> {
-  const state = new Map<string, ElementState>();
-  for (const row of elements) {
-    const element = elementStateFromSnapshot(row);
-    if (element) state.set(element.id, element);
-  }
-  return state;
-}
-
-/** 把一条历史 op 按 LWW 应用到状态上；与线上写入时的裁决保持一致。 */
-export function applyHistoryOp(state: Map<string, ElementState>, row: HistoryOpRow): void {
-  const payload = row.payload;
-  const version = Math.trunc(asNumber(payload.version));
-  if (version <= 0) return;
-  const versionNonce = Math.max(0, Math.trunc(asNumber(payload.versionNonce)));
-  const existing = state.get(row.elementId) ?? null;
-  const verdict = decideLww(existing, { version, versionNonce });
-  if (!verdict.apply) return;
-
-  if (row.kind === 'delete') {
-    state.set(row.elementId, {
-      id: row.elementId,
-      type: asElementType(payload.type ?? existing?.type),
-      version,
-      versionNonce,
-      zindexKey: existing?.zindexKey ?? '',
-      data: existing?.data ?? {},
-      isDeleted: true,
-    });
-    return;
-  }
-
-  if (row.kind !== 'upsert') return;
-  const data =
-    payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
-      ? (payload.data as Record<string, unknown>)
-      : {};
-  state.set(row.elementId, {
-    id: row.elementId,
-    type: asElementType(payload.type),
-    version,
-    versionNonce,
-    zindexKey: typeof payload.zindexKey === 'string' ? payload.zindexKey : '',
-    data,
-    isDeleted: false,
-  });
-}
-
-export function reconstructElements(
-  snapshotElements: readonly Record<string, unknown>[],
-  ops: readonly HistoryOpRow[],
-): Map<string, ElementState> {
-  const state = stateFromSnapshot(snapshotElements);
-  for (const op of ops) applyHistoryOp(state, op);
-  return state;
-}
-
-/** 只保留当前可见元素（墓碑不参与回滚目标）。 */
-export function visibleElements(state: ReadonlyMap<string, ElementState>): Map<string, ElementState> {
-  const visible = new Map<string, ElementState>();
-  for (const [id, element] of state) {
-    if (!element.isDeleted) visible.set(id, element);
-  }
-  return visible;
-}
-
-/**
- * 把重放后的状态导出成 `board_snapshots.state.elements` 的形状。
- * 归档时用它把「边界那一刻」固化成快照，之后的回滚从这份快照继续重放。
- */
-export function snapshotElementsFromState(state: ReadonlyMap<string, ElementState>): Record<string, unknown>[] {
-  return [...state.values()]
-    .filter((element) => !element.isDeleted)
-    .sort((a, b) =>
-      a.zindexKey === b.zindexKey ? a.id.localeCompare(b.id) : a.zindexKey.localeCompare(b.zindexKey),
-    )
-    .map((element) => ({
-      ...element.data,
-      id: element.id,
-      type: element.type,
-      version: element.version,
-      versionNonce: element.versionNonce,
-      zindexKey: element.zindexKey,
-      isDeleted: false,
-    }));
 }
 
 function canonical(value: unknown): unknown {

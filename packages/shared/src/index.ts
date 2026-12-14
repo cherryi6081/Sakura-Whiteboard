@@ -7,6 +7,8 @@ export * from './libraryCatalog.js';
 export * from './libraryFontMeta.js';
 export * from './libraryFonts.js';
 export * from './aiDiagram.js';
+export * from './lww.js';
+export * from './sceneReplay.js';
 
 export const BOARD_ROLES = ['owner', 'editor', 'viewer'] as const;
 export type BoardRole = (typeof BOARD_ROLES)[number];

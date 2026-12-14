@@ -38,13 +38,14 @@ async function requestJson<T>(
   url: string,
   shareToken?: string | null,
   signal?: AbortSignal,
+  extraHeaders?: Record<string, string>,
 ): Promise<ApiResult<T>> {
   try {
     const res = await fetch(url, {
       credentials: 'same-origin',
       signal,
       // M5-3：分享授权只认 HttpOnly 的 `wb_share` cookie，不再发送 token 头。
-      headers: { accept: 'application/json' },
+      headers: { accept: 'application/json', ...extraHeaders },
     });
     const body = (await res.json().catch(() => null)) as
       | (T & { error?: { code?: string } })
@@ -69,8 +70,25 @@ export function fetchOpsPage(
   return requestJson<OpsPage>(`/api/boards/${encodeURIComponent(boardId)}/ops?${query.toString()}`, shareToken);
 }
 
-export function fetchSnapshot(boardId: string, shareToken?: string | null): Promise<ApiResult<SnapshotPayload>> {
-  return requestJson<SnapshotPayload>(`/api/boards/${encodeURIComponent(boardId)}/snapshot`, shareToken);
+/**
+ * 整板快照。
+ *
+ * `ifNoneMatchSeq` 传本地缓存的水位，服务端据此回 `304`（内容没变），
+ * 调用方按「缓存可直接当首帧」处理，省掉一次整板传输。
+ */
+export function fetchSnapshot(
+  boardId: string,
+  shareToken?: string | null,
+  ifNoneMatchSeq?: number | null,
+): Promise<ApiResult<SnapshotPayload>> {
+  const headers: Record<string, string> = {};
+  if (ifNoneMatchSeq && ifNoneMatchSeq > 0) headers['if-none-match'] = `"snapshot-${ifNoneMatchSeq}"`;
+  return requestJson<SnapshotPayload>(
+    `/api/boards/${encodeURIComponent(boardId)}/snapshot`,
+    shareToken,
+    undefined,
+    headers,
+  );
 }
 
 export type WatermarkPayload = {

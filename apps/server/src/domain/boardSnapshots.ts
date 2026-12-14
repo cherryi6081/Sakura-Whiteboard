@@ -113,20 +113,31 @@ export async function takeSnapshot(boardId: string): Promise<number | null> {
 
 /** 累计 op 数达到间隔才落快照；差值同时覆盖多实例各自的批量提交 */
 export async function maybeSnapshotBoard(boardId: string, lastSeq: number): Promise<void> {
-  const { rows } = await pool.query<{ seq: string }>(
-    'select coalesce(max(seq), 0) as seq from board_snapshots where board_id = $1',
-    [boardId],
-  );
-  if (lastSeq - Number(rows[0]?.seq ?? 0) < SNAPSHOT_OP_INTERVAL) return;
+  if (lastSeq - (await latestSnapshotSeq(boardId)) < SNAPSHOT_OP_INTERVAL) return;
   await takeSnapshot(boardId);
 }
 
-/** 读最新快照；没有返回 null，由调用方回退到现算。 */
-export async function latestSnapshot(boardId: string): Promise<BoardSnapshot | null> {
+/**
+ * 最新一份快照的 seq（没有快照时为 0）。
+ *
+ * 读路径只关心「快照有没有落后」时先看这一列就够了：以前是 `select seq, state`
+ * 把整板 JSON 读回来再比较，快照落后（清空类批量 delete 之后很常见）时那份
+ * 读回的数据完全白读。现在先判 seq，命中新鲜才按 seq 取 state。
+ */
+export async function latestSnapshotSeq(boardId: string): Promise<number> {
+  const { rows } = await pool.query<{ seq: string | number }>(
+    'select coalesce(max(seq), 0) as seq from board_snapshots where board_id = $1',
+    [boardId],
+  );
+  return Number(rows[0]?.seq ?? 0);
+}
+
+/** 读指定 seq 的那份快照；不存在返回 null，由调用方回退到现算。 */
+export async function snapshotAtSeq(boardId: string, seq: number): Promise<BoardSnapshot | null> {
   const { rows } = await pool.query<{
     seq: string;
     state: { elements?: Record<string, unknown>[]; fonts?: SceneFontRef[] };
-  }>('select seq, state from board_snapshots where board_id = $1 order by seq desc limit 1', [boardId]);
+  }>('select seq, state from board_snapshots where board_id = $1 and seq = $2', [boardId, seq]);
   const row = rows[0];
   if (!row) return null;
   const elements = Array.isArray(row.state?.elements) ? row.state.elements : [];
