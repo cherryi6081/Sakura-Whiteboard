@@ -67,6 +67,18 @@ const sessionKey = (sid: string) => `sess:${sid}`;
 const authEpochKey = (userId: string) => `authEpoch:${userId}`;
 
 /**
+ * 是否需要滚动续期：剩余有效期不足一半才写回。
+ *
+ * 7 天会话在活跃账号上等于「每个请求都 SET 一次」，而续期只是把过期时间往后推；
+ * 放到剩一半以下再做，最多损失一半窗口（3.5 天），Redis 写次数则降到很低。
+ * TTL 为 -1（键没有过期时间）时按需要续期处理，给它补上过期时间。
+ */
+export function shouldRenewSession(ttlSeconds: number): boolean {
+  if (!Number.isFinite(ttlSeconds)) return false;
+  return ttlSeconds < SESSION_TTL_SECONDS / 2;
+}
+
+/**
  * 读取账号当前会话代数。键不存在时视为 0（与历史会话兼容）。
  * Redis 故障向上抛出，由 readSession 统一兜成「未登录」。
  */
@@ -98,8 +110,11 @@ export async function createSession(userId: string, loginMethod: SessionData['lo
 export async function readSession(sid: string): Promise<SessionData | null> {
   try {
     await ensureRedisConnected();
-    const raw = await redis.get(sessionKey(sid));
-    if (!raw) return null;
+    // 会话本体与剩余 TTL 用一次 pipeline 取回（1 次往返），不再串行 GET + SET
+    const pipeline = await redis.pipeline().get(sessionKey(sid)).ttl(sessionKey(sid)).exec();
+    const raw = pipeline?.[0]?.[1];
+    if (typeof raw !== 'string' || !raw) return null;
+    const ttlSeconds = Number(pipeline?.[1]?.[1] ?? -1);
     const parsed = JSON.parse(raw) as Partial<SessionData>;
     if (typeof parsed.userId !== 'string') return null;
     const data: SessionData = {
@@ -121,8 +136,11 @@ export async function readSession(sid: string): Promise<SessionData | null> {
       await redis.del(sessionKey(sid)).catch(() => undefined);
       return null;
     }
-    // 滚动续期（失败不影响本次请求）
-    await redis.set(sessionKey(sid), JSON.stringify(data), 'EX', SESSION_TTL_SECONDS).catch(() => undefined);
+    // 滚动续期只延长剩余不足一半的会话：活跃请求不必每次都写一次 Redis。
+    // 续期失败不影响本次请求。
+    if (shouldRenewSession(ttlSeconds)) {
+      await redis.set(sessionKey(sid), JSON.stringify(data), 'EX', SESSION_TTL_SECONDS).catch(() => undefined);
+    }
     return data;
   } catch {
     return null;

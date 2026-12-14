@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express';
 import { AppError } from '../http/middlewares/error.js';
 import { pool } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
+import { ensureRedisConnected, redis } from '../infra/redis.js';
 import { GUEST_COOKIE, maybeRenewGuestCookie, parseCookieHeader, verifyGuestCookieValue } from './guestCookie.js';
 import { SESSION_COOKIE, destroySession, parseSessionCookieValue, readSession } from './session.js';
 
@@ -37,12 +38,31 @@ export const anonymousIdentity = (): Identity => ({
 
 /**
  * 会话有效性：`users.status` 非 `active`（软删/禁用）时不再认这张会话。
- * 一次主键查询；数据库不可用时放行（fail-open），避免抖动把所有人踢下线。
+ *
+ * 状态在 Redis 缓存 60s：这条查询原本每个带身份请求都要打一次 PG（通知/评论轮询、
+ * 列表页同样命中）。冻结/注销本身会让 `authEpoch` +1，旧会话在下一次读取时立刻作废，
+ * 所以缓存最多影响「状态落库到 epoch 递增」之间的极短窗口。
+ * 数据库不可用时放行（fail-open），避免抖动把所有人踢下线。
  */
+const AUTH_STATUS_TTL_SECONDS = 60;
+const authStatusKey = (userId: string) => `authStatus:${userId}`;
+
 async function isSessionUserActive(userId: string): Promise<boolean> {
   try {
+    await ensureRedisConnected();
+    const cached = await redis.get(authStatusKey(userId));
+    if (cached !== null) return cached === 'active';
+  } catch {
+    /* Redis 不可用时直接查库，不影响判定 */
+  }
+
+  try {
     const { rows } = await pool.query<{ status: string }>('select status from users where id = $1', [userId]);
-    return rows[0]?.status === 'active';
+    const active = rows[0]?.status === 'active';
+    await redis
+      .set(authStatusKey(userId), active ? 'active' : 'disabled', 'EX', AUTH_STATUS_TTL_SECONDS)
+      .catch(() => undefined);
+    return active;
   } catch (err) {
     logger.warn({ err: err instanceof Error ? err.message : String(err), userId }, 'check user status failed');
     return true;
