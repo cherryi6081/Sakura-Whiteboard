@@ -51,7 +51,6 @@ import {
   type PackItem,
   type PackScope,
   type PackSort,
-  type TemplatePackExtras,
 } from "./libraryPageModel";
 import {
   addInstalledCatalogTheme,
@@ -1013,88 +1012,14 @@ export function LibraryPage({ from, initialScope }: Props) {
     return [];
   }, [catalogFull, catalogIndex]);
 
-  /** 模板包摘要先建好（不含 SVG / 字节），封面与体积在首帧后分批补全 */
-  const templatePacks = useMemo(() => buildTemplatePacks(TEMPLATES, COMPONENTS), []);
-  const [templateExtras, setTemplateExtras] = useState<Record<string, TemplatePackExtras>>({});
-
+  /** 模板包：条目摘要 + 构建期生成的封面地址与整包体积，运行时不再渲染 SVG */
   const templatePackViews = useMemo(
     () =>
-      templatePacks.map((pack) => {
-        const extras = templateExtras[pack.id];
-        return extras ? withTemplatePackExtras(pack, extras) : pack;
-      }),
-    [templatePacks, templateExtras],
+      buildTemplatePacks(TEMPLATES, COMPONENTS).map((pack) =>
+        withTemplatePackExtras(pack, templatePackExtras(pack)),
+      ),
+    [],
   );
-
-  // 26 个模板包、146 条模板的 SVG 预览与体积是首屏最贵的一次性开销；
-  // 等 FCP 记录后，每次空闲只补一个包，补全本身不会形成长任务，也不会在点击时现算。
-  useEffect(() => {
-    if (!templatePacks.length) return;
-    let cancelled = false;
-    const pending = [...templatePacks];
-    let idleId: number | null = null;
-    let timer: number | null = null;
-    let observer: PerformanceObserver | null = null;
-    let started = false;
-    let fallback: number | null = null;
-
-    const schedule = (task: () => void) => {
-      if (cancelled) return;
-      if (typeof window.requestIdleCallback === "function") {
-        idleId = window.requestIdleCallback(task, { timeout: 1500 });
-        return;
-      }
-      timer = window.setTimeout(task, 16);
-    };
-
-    const pump = () => {
-      if (cancelled) return;
-      // 单包渲染只有几毫秒（本机噪声下也不超过几十毫秒），不会形成新的长任务。
-      // 补完一个包就并入它自己的 id：每个卡片只会在自己的封面就绪后替换骨架，
-      // 不会把二十多个包的封面攒成一次大提交、更不会串到别的包。
-      const pack = pending.shift();
-      if (pack) {
-        const extras = templatePackExtras(pack);
-        setTemplateExtras((prev) => (prev[pack.id] ? prev : { ...prev, [pack.id]: extras }));
-      }
-      if (pending.length) schedule(pump);
-    };
-
-    // 不能只等「任意一次绘制」：首帧前的空闲窗口也可能回调，会把补全带回首屏关键路径
-    const start = () => {
-      if (started || cancelled) return;
-      started = true;
-      observer?.disconnect();
-      observer = null;
-      if (fallback !== null) {
-        window.clearTimeout(fallback);
-        fallback = null;
-      }
-      schedule(pump);
-    };
-
-    try {
-      if (performance.getEntriesByName("first-contentful-paint").length) {
-        start();
-      } else {
-        observer = new PerformanceObserver((list) => {
-          if (list.getEntries().some((entry) => entry.name === "first-contentful-paint")) start();
-        });
-        observer.observe({ type: "paint", buffered: true });
-      }
-    } catch {
-      start();
-    }
-    if (!started) fallback = window.setTimeout(start, 2000);
-
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      if (fallback !== null) window.clearTimeout(fallback);
-      if (idleId !== null) window.cancelIdleCallback(idleId);
-      if (timer !== null) window.clearTimeout(timer);
-    };
-  }, [templatePacks]);
 
   const allCatalogPacks = useMemo(
     () => [...catalogPacks, ...templatePackViews],
@@ -1338,13 +1263,6 @@ export function LibraryPage({ from, initialScope }: Props) {
       setSelectedId(null);
       window.scrollTo({ top: 0, behavior: "smooth" });
       if (pack.origin === "catalog" && !pack.assets.length) void loadCatalogDetail();
-      // 空闲补全还没轮到这个包时，打开详情只补这一个包（约几毫秒），
-      // 详情里的封面与体积不必在 render / 插入路径上现算
-      if (pack.kind === "template" && !pack.coverSlots) {
-        setTemplateExtras((prev) =>
-          prev[pack.id] ? prev : { ...prev, [pack.id]: templatePackExtras(pack) },
-        );
-      }
     },
     [loadCatalogDetail],
   );

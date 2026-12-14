@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { EmojiAsset, EmojiTheme } from "../emoji/types";
 import type { Template, TemplateCat } from "../templates";
-import { templateSvgDataUrl } from "../templates/files";
+import { TEMPLATES } from "../templates";
+import { COMPONENTS } from "../components";
 import {
   buildIndexPacks,
   buildPacks,
@@ -10,6 +11,7 @@ import {
   filterPacks,
   isBoardReturnPath,
   matchesPack,
+  templateItemId,
   templatePackExtras,
   withTemplatePackExtras,
 } from "./libraryPageModel";
@@ -161,17 +163,18 @@ describe("filterPacks", () => {
 });
 
 describe("buildIndexPacks", () => {
-  it("模板包只建摘要，封面与字节按需补全", () => {
+  it("模板包只建摘要，封面与体积来自构建期产物", () => {
     const summary = buildTemplatePacks(templates, []);
     expect(summary).toHaveLength(2);
     expect(summary[0]).toMatchObject({ id: "template:se", count: 3, formats: "SVG", bytes: 0 });
     expect(summary[0]?.coverSlots).toBeUndefined();
 
+    // 补全只查构建期产物：命中的是静态文件地址，不会在运行时现渲染 SVG
     const extras = templatePackExtras(summary[0]!);
-    const filled = withTemplatePackExtras(summary[0]!, extras);
-    expect(filled.coverSlots).toHaveLength(3);
-    expect(filled.coverSlots?.[0]?.url).toMatch(/^data:image\/svg\+xml/);
-    expect(filled.bytes).toBeGreaterThan(0);
+    expect(extras.covers.every((cover) => cover.url.startsWith("/template-covers/"))).toBe(true);
+    expect(withTemplatePackExtras(summary[0]!, extras).coverSlots?.length ?? 0).toBe(
+      extras.covers.length,
+    );
     // 摘要对象本身不被修改，页面按 id 合并补全结果
     expect(summary[0]?.bytes).toBe(0);
   });
@@ -183,8 +186,8 @@ describe("buildIndexPacks", () => {
   });
 });
 
-describe("templatePackExtras 封面隔离", () => {
-  /** 每个模板画一个不同宽度的矩形，保证不同条目生成的 SVG 可区分 */
+describe("templatePackExtras 封面归属", () => {
+  /** 不在构建期产物里的假模板：用来验证「查不到就留空」 */
   const rectTemplate = (cat: TemplateCat, slug: string, width: number): Template => ({
     cat,
     slug,
@@ -193,67 +196,39 @@ describe("templatePackExtras 封面隔离", () => {
     build: (() => [{ type: "rectangle", x: 0, y: 0, width, height: 24 }]) as unknown as Template["build"],
   });
 
-  it("封面只由本包条目生成，不同包之间不会互相串图", () => {
-    const a = buildTemplatePacks(
-      [rectTemplate("se", "a1", 40), rectTemplate("se", "a2", 80)],
-      [],
-    );
-    const b = buildTemplatePacks([rectTemplate("pm", "b1", 120)], []);
-    const extrasA = templatePackExtras(a[0]!);
-    const extrasB = templatePackExtras(b[0]!);
-
-    // 本包内：封面就是本包前四个条目的 SVG，顺序一致
-    expect(extrasA.covers).toEqual(
-      a[0]!.items.slice(0, 4).map((item) => ({
-        id: `${item.cat}.${item.slug}`,
-        url: templateSvgDataUrl(item),
-      })),
-    );
-    expect(extrasB.covers).toEqual(
-      b[0]!.items.slice(0, 4).map((item) => ({
-        id: `${item.cat}.${item.slug}`,
-        url: templateSvgDataUrl(item),
-      })),
-    );
-    // 跨包：封面槽没有交集，不会借用别的包
-    const urlsA = extrasA.covers.map((cover) => cover.url);
-    const urlsB = extrasB.covers.map((cover) => cover.url);
-    expect(urlsA.some((url) => urlsB.includes(url))).toBe(false);
-    expect(extrasA.covers.some((cover) => extrasB.covers.some((other) => other.id === cover.id))).toBe(false);
-  });
-
-  it("每一格封面都必须属于本包条目，别的包的图进不来", () => {
-    const a = buildTemplatePacks([rectTemplate("se", "d1", 40), rectTemplate("se", "d2", 80)], []);
-    const b = buildTemplatePacks([rectTemplate("pm", "e1", 120)], []);
-    const filledA = withTemplatePackExtras(a[0]!, templatePackExtras(a[0]!));
-    const filledB = withTemplatePackExtras(b[0]!, templatePackExtras(b[0]!));
-
-    const ownIds = new Set(filledA.items.map((item) => `${item.cat}.${item.slug}`));
-    for (const slot of filledA.coverSlots ?? []) {
-      // 渲染层只接受 id 属于本包 items 的槽，且 url 必须正好是该条目渲染的 SVG
-      expect(ownIds.has(slot.id)).toBe(true);
-      const item = filledA.items.find((candidate) => `${candidate.cat}.${candidate.slug}` === slot.id)!;
-      expect(slot.url).toBe(templateSvgDataUrl(item));
-      // 另一包的封面槽既不在本包 items 里，url 也不等于任何本包封面
-      expect(filledB.coverSlots?.some((other) => other.url === slot.url)).toBe(false);
+  it("每一格封面都属于本包条目，且指向构建期静态产物", () => {
+    const packs = buildTemplatePacks(TEMPLATES, COMPONENTS);
+    expect(packs.length).toBeGreaterThan(0);
+    for (const pack of packs) {
+      const filled = withTemplatePackExtras(pack, templatePackExtras(pack));
+      const ownIds = new Set(pack.items.map(templateItemId));
+      // 槽数量就是本包前四格（少于此数则全部）
+      expect(filled.coverSlots).toHaveLength(Math.min(4, pack.items.length));
+      for (const slot of filled.coverSlots ?? []) {
+        expect(ownIds.has(slot.id)).toBe(true);
+        expect(slot.url).toMatch(/^\/template-covers\//);
+      }
+      // 体积也是构建期汇总的，不再为列表渲染全部条目
+      expect(filled.bytes).toBeGreaterThan(0);
+      // 摘要包不被改写
+      expect(pack.coverSlots).toBeUndefined();
+      expect(pack.bytes).toBe(0);
     }
   });
 
-  it("槽数量不超过四格，缺失的格子留空而不是复用同一张图", () => {
+  it("缺产物时留空，不复用同一张图", () => {
     const packs = buildTemplatePacks([rectTemplate("se", "f1", 60)], []);
     const filled = withTemplatePackExtras(packs[0]!, templatePackExtras(packs[0]!));
-    expect(filled.coverSlots).toHaveLength(1);
-    // 只有一格有图；渲染层按 index 取槽，其余 index 拿到 undefined → 中性骨架
-    expect(filled.coverSlots?.[1]).toBeUndefined();
+    expect(filled.coverSlots).toHaveLength(0);
+    expect(filled.coverSlots?.[0]).toBeUndefined();
   });
 
   it("补全结果按 pack.id 合并，且不改写摘要包", () => {
-    const packs = buildTemplatePacks([rectTemplate("se", "c1", 60)], []);
-    const summary = packs[0]!;
+    const summary = buildTemplatePacks(TEMPLATES, COMPONENTS)[0]!;
     const filled = withTemplatePackExtras(summary, templatePackExtras(summary));
 
-    expect(filled.id).toBe("template:se");
-    expect(filled.coverSlots).toHaveLength(1);
+    expect(filled.id).toBe(summary.id);
+    expect(filled.coverSlots?.length).toBeGreaterThan(0);
     expect(summary.coverSlots).toBeUndefined();
     expect(summary.bytes).toBe(0);
   });

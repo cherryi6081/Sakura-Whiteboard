@@ -10,7 +10,7 @@ import type { CatalogPackIndex } from "../emoji/handbookCatalog.index.generated"
 import type { EmojiAsset, EmojiTheme, PackAssetSeed } from "../emoji/types";
 import type { Graphic, Template, TemplateCat } from "../templates";
 import type { Component } from "../components";
-import { templateBytes, templateSvgDataUrl } from "../templates/files";
+import { TEMPLATE_COVER_URL, TEMPLATE_PACK_BYTES } from "../templates/templateCovers.generated";
 
 export type PackKind = "emoji" | "sticker" | "template";
 export type PackScope = "all" | PackKind;
@@ -127,8 +127,8 @@ function themePack(theme: EmojiTheme): LibraryPack {
 /**
  * 模板包摘要：只给列表渲染需要的名称 / 条目数 / 格式，不生成 SVG 与体积。
  *
- * 26 个模板包、146 条模板全部渲染 SVG 是首屏最贵的一次性开销（约 100ms+），
- * 而首屏 45 张卡片里根本没有模板包；字节与封面由 `templatePackExtras` 按需补全。
+ * 体积与封面是构建期产物（`scripts/templates/build_template_covers.ts`），
+ * 摘要阶段留 0 / 空，页面用 `templatePackExtras` 查表补全，运行时不再渲染 SVG。
  */
 function templatePack(cat: TemplateCat, templates: Template[], components: Component[]): LibraryPack {
   const name = CAT_LABEL[cat];
@@ -202,17 +202,17 @@ export type TemplatePackExtras = { bytes: number; covers: TemplateCoverSlot[] };
 /**
  * 补全一个模板包的封面与体积。
  *
- * 只在空闲 / 打开包详情时调用；SVG 与字节在 `templates/files.ts` 里按条目缓存，
- * 重复调用不会重复渲染。
+ * 封面与体积都是构建期产物（`scripts/templates/build_template_covers.ts`）：
+ * 封面是 `public/template-covers/<cat>/<seq>.svg` 静态文件，体积是生成好的数字。
+ * 运行时只查表，不再为列表渲染 1,131 个条目的 SVG。
  */
 export function templatePackExtras(pack: LibraryPack): TemplatePackExtras {
-  const items = pack.items;
-  const covers = items.slice(0, 4).map((item) => ({
-    id: templateItemId(item),
-    url: templateSvgDataUrl(item),
-  }));
-  const bytes = items.reduce((sum, item) => sum + templateBytes(item), 0);
-  return { bytes, covers };
+  const covers = pack.items.slice(0, 4).flatMap<TemplateCoverSlot>((item) => {
+    const id = templateItemId(item);
+    const url = TEMPLATE_COVER_URL[id];
+    return url ? [{ id, url }] : [];
+  });
+  return { bytes: TEMPLATE_PACK_BYTES[pack.id] ?? 0, covers };
 }
 
 /** 把补全结果并回摘要包，渲染层直接用 coverSlots，不再在 render 里现算 SVG */

@@ -38,6 +38,7 @@ const STATIC_DAY_PREFIXES = [
   '/handbook/',
   '/handbook-thumbs/',
   '/handbook-covers/',
+  '/template-covers/',
   '/emoji/',
   '/emoji-packs/',
   '/font-previews/',
