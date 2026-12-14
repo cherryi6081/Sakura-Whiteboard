@@ -1,7 +1,7 @@
 import { sceneFontManifest, type SceneFontRef } from '@whiteboard/shared';
 import { pool } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
-import { snapshotsContentEqual } from './boardHistory.js';
+import { snapshotContentSignature } from './boardHistory.js';
 
 /** 每累计这么多条 op 落一份快照；与客户端 resyncThreshold（500）错开一个量级 */
 export const SNAPSHOT_OP_INTERVAL = 100;
@@ -75,32 +75,33 @@ export async function takeSnapshot(boardId: string): Promise<number | null> {
     // 字体映射与元素同一次落盘：只多一个很小的数组，不额外读表，也不影响 op 主链路
     const fonts = sceneFontManifest(elements);
 
-    // 与上一个保存点比较：忽略 version/versionNonce/updated，内容没实质变化就不新增，
-    // 避免静止或反复微调的板在历史里堆出一串没有意义的「自动保存点」
-    const previous = await pool.query<{ state: { elements?: Record<string, unknown>[] } }>(
-      'select state from board_snapshots where board_id = $1 order by seq desc limit 1',
+    // 与上一个保存点比较：只看上一份快照落库的内容签名，不再把整板 JSON 读回来逐元素比较
+    // （5k 元素时那份比较要 68ms）。签名相同说明元素没被任何 op 改写过，跳过；
+    // 0032 之前的老快照没有签名，无法比较，照常写一份。
+    const previous = await pool.query<{ content_sig: string | null }>(
+      'select content_sig from board_snapshots where board_id = $1 order by seq desc limit 1',
       [boardId],
     );
-    const previousElements = Array.isArray(previous.rows[0]?.state?.elements)
-      ? previous.rows[0]!.state.elements
-      : [];
-    if (previous.rowCount && snapshotsContentEqual(previousElements, elements)) return null;
+    const signature = snapshotContentSignature(elements);
+    const previousSignature = previous.rows[0]?.content_sig;
+    if (previousSignature && previousSignature === signature) return null;
 
     await pool.query(
-      `insert into board_snapshots (board_id, seq, state, element_count)
-       values ($1, $2, $3::jsonb, $4)
+      `insert into board_snapshots (board_id, seq, state, element_count, content_sig)
+       values ($1, $2, $3::jsonb, $4, $5)
        on conflict (board_id, seq) do nothing`,
-      [boardId, seq, JSON.stringify({ elements, fonts }), elements.length],
+      [boardId, seq, JSON.stringify({ elements, fonts }), elements.length, signature],
     );
     // 只留最近 SNAPSHOT_KEEP 份：老的压缩点没有补拉价值，留着只会拖慢 max(seq) 查询。
     // 但归档边界快照（0029）必须一直保留：它是「最早可回滚版本」的重放起点。
     await pool.query(
+      // 两个分支各自带 order by / limit，union 时必须加括号，否则 PG 解析报错
       `delete from board_snapshots
         where board_id = $1
           and seq not in (
-            select seq from board_snapshots where board_id = $1 order by seq desc limit $2
+            (select seq from board_snapshots where board_id = $1 order by seq desc limit $2)
             union
-            select archived_through_seq from board_archive_state where board_id = $1
+            (select archived_through_seq from board_archive_state where board_id = $1)
           )`,
       [boardId, SNAPSHOT_KEEP],
     );

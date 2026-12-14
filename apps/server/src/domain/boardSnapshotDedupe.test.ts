@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { snapshotsContentEqual } from './boardHistory.js';
+import { snapshotContentSignature } from './boardHistory.js';
 
 const element = {
   id: 'el-a',
@@ -14,38 +14,37 @@ const element = {
   height: 50,
 };
 
-describe('snapshotsContentEqual', () => {
-  it('内容相同（仅 version / versionNonce / updated 不同）视为一致', () => {
-    expect(
-      snapshotsContentEqual(
-        [element],
-        [{ ...element, version: 9, versionNonce: 99, updated: 123456 }],
-      ),
-    ).toBe(true);
+describe('snapshotContentSignature', () => {
+  it('同一批元素签名稳定', () => {
+    expect(snapshotContentSignature([element])).toBe(snapshotContentSignature([{ ...element }]));
   });
 
-  it('业务字段或元素集合变化视为不一致', () => {
-    expect(snapshotsContentEqual([element], [{ ...element, x: 11 }])).toBe(false);
-    expect(snapshotsContentEqual([element], [element, { ...element, id: 'el-b' }])).toBe(false);
-    expect(snapshotsContentEqual([element], [{ ...element, zindexKey: 'a2' }])).toBe(false);
+  it('元素集合或 z 序变化会改变签名', () => {
+    const base = snapshotContentSignature([element]);
+    expect(snapshotContentSignature([element, { ...element, id: 'el-b', zindexKey: 'a2' }])).not.toBe(base);
+    expect(snapshotContentSignature([{ ...element, zindexKey: 'a2' }])).not.toBe(base);
+    expect(snapshotContentSignature([])).not.toBe(base);
   });
 
-  it('连续多次无变化只保留一个保存点', () => {
-    const saved: Record<string, unknown>[][] = [[element]];
-    const attempts = [
-      [{ ...element, version: 4, versionNonce: 11, updated: 2 }],
-      [{ ...element, version: 5, versionNonce: 12, updated: 3 }],
-      [{ ...element, version: 6, versionNonce: 13, updated: 4 }],
-    ];
+  it('版本号变化即视为新状态，避免漏写保存点', () => {
+    // 去重口径从「逐元素深比较」换成签名后，版本变化但内容相同的改动会多写一份
+    // 保存点；这是刻意取舍：签名相同只能说明元素没被改写过，跳过是安全的，
+    // 反过来宁可多留一个点，也不能漏掉真实改动。
+    expect(snapshotContentSignature([{ ...element, version: 4 }])).not.toBe(
+      snapshotContentSignature([element]),
+    );
+  });
 
-    for (const next of attempts) {
-      const previous = saved[saved.length - 1]!;
-      if (!snapshotsContentEqual(previous, next)) saved.push(next);
+  it('连续多次未改动只保留一个保存点', () => {
+    const saved: string[] = [snapshotContentSignature([element])];
+    for (const _attempt of [1, 2, 3]) {
+      const signature = snapshotContentSignature([element]);
+      if (saved[saved.length - 1] !== signature) saved.push(signature);
     }
     expect(saved).toHaveLength(1);
 
-    const changed = [{ ...element, x: 99 }];
-    if (!snapshotsContentEqual(saved[saved.length - 1]!, changed)) saved.push(changed);
+    const changed = snapshotContentSignature([{ ...element, version: 4, versionNonce: 11 }]);
+    if (saved[saved.length - 1] !== changed) saved.push(changed);
     expect(saved).toHaveLength(2);
   });
 });

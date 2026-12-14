@@ -4,7 +4,7 @@ import { config } from '../config.js';
 import { pool } from '../infra/db.js';
 import { logger } from '../infra/logger.js';
 import { HISTORY_ARCHIVE_HOUR, HISTORY_ARCHIVE_MINUTE } from '../domain/retention.js';
-import { snapshotElementsFromState } from '../domain/boardHistory.js';
+import { snapshotContentSignature, snapshotElementsFromState } from '../domain/boardHistory.js';
 import { reconstructBoardAt } from '../domain/boardHistoryStore.js';
 import {
   planArchiveBoundary,
@@ -226,10 +226,16 @@ export async function archiveBoardHistory(
     const boundary = await reconstructBoardAt(boardId, plan.throughSeq, client);
     const elements = snapshotElementsFromState(boundary.visible);
     await client.query(
-      `insert into board_snapshots (board_id, seq, state, element_count)
-       values ($1, $2, $3::jsonb, $4)
+      `insert into board_snapshots (board_id, seq, state, element_count, content_sig)
+       values ($1, $2, $3::jsonb, $4, $5)
        on conflict (board_id, seq) do nothing`,
-      [boardId, plan.throughSeq, JSON.stringify({ elements, fonts: sceneFontManifest(elements) }), elements.length],
+      [
+        boardId,
+        plan.throughSeq,
+        JSON.stringify({ elements, fonts: sceneFontManifest(elements) }),
+        elements.length,
+        snapshotContentSignature(elements),
+      ],
     );
 
     const moved = await client.query<{ seq: string }>(
