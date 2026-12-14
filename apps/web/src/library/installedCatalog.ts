@@ -14,7 +14,7 @@ import {
   type LibraryThemeScope,
   type LibraryThemesPayload,
 } from "./libraryApi";
-import { catalogThemeOfSlug, loadCatalogThemes } from "./emoji/handbookCatalog";
+import { catalogThemeOfSlug, loadCatalogTheme, loadCatalogThemesFor } from "./emoji/handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./emoji/store";
 import { loadPublishedPacks, publishedThemeOfSlug } from "./publishedPacks";
 import type { EmojiTheme } from "./emoji/types";
@@ -109,21 +109,17 @@ export function loadInstalledThemes(force = false): Promise<void> {
 
 /**
  * 用服务端响应替换「已添加的目录项」。单独接口与首屏 bootstrap 共用，
- * `isStale` 用于在目录 chunk 加载完之后丢弃过期响应。
+ * `isStale` 用于在目录包加载完之后丢弃过期响应。
  */
 export async function applyInstalledThemes(
   payload: LibraryThemesPayload,
   isStale: () => boolean = () => false,
 ): Promise<void> {
   const items = payload.items ?? [];
-  // 已添加的目录包需要完整素材清单才能进画板侧栏；目录单独成 chunk，
-  // 这里只在确实有目录项时才把它拉下来（未添加过则不加载）。
+  // 已添加的目录包需要完整素材清单才能进画板侧栏；目录按包拆成静态 JSON，
+  // 这里只加载「自己添加过的那几个包」，公开包 slug 会被忽略（走 publishedThemeOfSlug）。
   if (items.length) {
-    try {
-      await loadCatalogThemes();
-    } catch (err) {
-      console.warn("[library] 目录加载失败", err);
-    }
+    await loadCatalogThemesFor(items.map((item) => item.slug));
     if (isStale()) return;
   }
   const addedAt: Record<string, number> = {};
@@ -147,6 +143,13 @@ export async function addInstalledCatalogTheme(slug: string): Promise<void> {
     throw new Error(result.message || result.code || "添加失败");
   }
   const next = state.slugs.includes(slug) ? state.slugs : [...state.slugs, slug];
+  // 添加后要立刻能在侧栏取用：先把这包的素材清单拉下来再提交状态
+  // （公开包不在目录里，`loadCatalogTheme` 直接返回 null，不会发请求）
+  try {
+    await loadCatalogTheme(slug);
+  } catch (err) {
+    console.warn("[library] 目录包加载失败", slug, err);
+  }
   const at = result.data.addedAt ? Date.parse(result.data.addedAt) : Date.now();
   state = {
     scope: result.data.scope,

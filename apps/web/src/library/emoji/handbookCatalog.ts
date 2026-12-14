@@ -1215,37 +1215,71 @@ function buildTheme(seed: CatalogThemeSeed): EmojiTheme | null {
 }
 
 /**
- * 完整素材清单（上万个条目、约 2.3MB）单独成 chunk，打开包详情时才加载；
- * 素材册首屏改用轻量索引（handbookCatalog.index.generated）渲染卡片。
+ * 完整素材清单按包拆成静态 JSON（`public/catalog/<slug>.json`，由
+ * `scripts/covers/split_catalog_packs.ts` 生成）。
+ *
+ * 以前打开任一包详情都要拉 2.51MB / 639KB gzip 的完整 chunk 并展开 11,285 条素材；
+ * 现在只取当前包（平均 22KB 原始），已添加的目录项也只取自己那几个包。
+ * 素材册首屏仍用轻量索引（handbookCatalog.index.generated）渲染卡片。
  */
-let cached: EmojiTheme[] | null = null;
-let loading: Promise<EmojiTheme[]> | null = null;
+const cached = new Map<string, EmojiTheme>();
+const inflight = new Map<string, Promise<EmojiTheme | null>>();
 
-/** 目录项：只在素材库页面出现，不参与 `listThemes()`（画板侧栏） */
+/** 已加载的目录项：只在素材库页面出现，不参与 `listThemes()`（画板侧栏） */
 export function listCatalogThemes(): EmojiTheme[] {
-  return cached ?? [];
+  return [...cached.values()];
 }
 
-/** 加载并缓存目录；重复调用复用同一个 Promise */
-export function loadCatalogThemes(): Promise<EmojiTheme[]> {
-  if (cached) return Promise.resolve(cached);
-  if (!loading) {
-    loading = import("./handbookCatalog.generated")
-      .then(({ CATALOG_THEMES }) => {
-        cached = CATALOG_THEMES.map(buildTheme).filter(
-          (theme): theme is EmojiTheme => Boolean(theme),
-        );
-        return cached;
+/** 加载单个包；重复调用复用同一个 Promise，静态 JSON 缺失时抛错 */
+export function loadCatalogTheme(slug: string): Promise<EmojiTheme | null> {
+  const hit = cached.get(slug);
+  if (hit) return Promise.resolve(hit);
+  if (!(slug in CATALOG_CONFIG)) return Promise.resolve(null);
+  let task = inflight.get(slug);
+  if (!task) {
+    const base = import.meta.env.BASE_URL || "/";
+    task = fetch(`${base}catalog/${slug}.json`)
+      .then((res) => {
+        if (!res.ok) throw new Error(`目录包 ${slug} 加载失败（${res.status}）`);
+        return res.json() as Promise<CatalogThemeSeed>;
       })
-      .catch((err) => {
-        loading = null;
-        throw err;
-      });
+      .then((seed) => {
+        const theme = buildTheme(seed);
+        if (theme) cached.set(slug, theme);
+        return theme;
+      })
+      .finally(() => inflight.delete(slug));
+    inflight.set(slug, task);
   }
-  return loading;
+  return task;
+}
+
+/** 批量加载（已添加的目录项）；单个包失败只丢自己，不影响其他包进侧栏 */
+export async function loadCatalogThemesFor(slugs: readonly string[]): Promise<EmojiTheme[]> {
+  const results = await Promise.all(
+    [...new Set(slugs)].map((slug) =>
+      loadCatalogTheme(slug).catch((err) => {
+        console.warn("[library] 目录包加载失败", slug, err);
+        return null;
+      }),
+    ),
+  );
+  return results.filter((theme): theme is EmojiTheme => Boolean(theme));
 }
 
 export function catalogThemeOfSlug(slug: string | null): EmojiTheme | null {
   if (!slug) return null;
-  return listCatalogThemes().find((theme) => theme.slug === slug) ?? null;
+  return cached.get(slug) ?? null;
+}
+
+/** 素材 id（`sakura.emoji.<slug>.<seq>`）→ 包 slug；不是目录素材时返回 null */
+export function catalogSlugOfAssetId(id: string): string | null {
+  const match = /^sakura\.emoji\.([a-z0-9-]+)\.\d+$/.exec(id);
+  return match && match[1] in CATALOG_CONFIG ? match[1] : null;
+}
+
+/** Excalidraw fileId（`emoji_sakura_emoji_<slug>_<seq>`）→ 包 slug */
+export function catalogSlugOfFileId(fileId: string): string | null {
+  const match = /^emoji_sakura_emoji_([a-z0-9-]+)_\d+$/.exec(fileId);
+  return match && match[1] in CATALOG_CONFIG ? match[1] : null;
 }

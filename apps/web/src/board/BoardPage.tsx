@@ -93,6 +93,7 @@ import { buildCursorLabels } from "./cursorLabels";
 import { useImageUpload } from "./useImageUpload";
 import { insertEmojiAsset, insertEmojiPack, prepareEmojiUpload } from "../library/emoji/assets";
 import { assetOfId, listThemes } from "../library/emoji/themes";
+import { catalogSlugOfAssetId, loadCatalogTheme } from "../library/emoji/handbookCatalog";
 import { TEMPLATES } from "../library/templates";
 import { COMPONENTS } from "../library/components";
 import { insertTemplates } from "../library/templates/insert";
@@ -2538,8 +2539,17 @@ export function BoardPage({ boardId }: { boardId: string }) {
                 const pendingInsert = sessionStorage.getItem("sakura:library.insert");
                 if (pendingInsert) {
                   sessionStorage.removeItem("sakura:library.insert");
-                  const asset = assetOfId(pendingInsert);
-                  if (asset) {
+                  // 目录包按包加载：侧栏没有命中时，从素材 id 反解包名只补拉这一包
+                  const resolveAsset = async () => {
+                    const hit = assetOfId(pendingInsert);
+                    if (hit) return hit;
+                    const slug = catalogSlugOfAssetId(pendingInsert);
+                    if (!slug) return null;
+                    await loadCatalogTheme(slug).catch(() => null);
+                    return assetOfId(pendingInsert);
+                  };
+                  void resolveAsset().then((asset) => {
+                    if (!asset) return;
                     window.setTimeout(() => {
                       const run = async () => {
                         if (canUpload) {
@@ -2553,7 +2563,7 @@ export function BoardPage({ boardId }: { boardId: string }) {
                         notify("素材插入失败，请重试");
                       });
                     }, 420);
-                  }
+                  });
                 }
               } catch {
                 // storage 不可用时忽略

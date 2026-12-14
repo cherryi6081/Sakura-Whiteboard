@@ -26,7 +26,7 @@ import {
 } from "../fonts/installedFonts";
 import { catalogCoverUrl, catalogThumbUrl, downloadEmojiAsset } from "../emoji/assets";
 import { formatMB, listThemes, themeOfSlug } from "../emoji/themes";
-import { loadCatalogThemes } from "../emoji/handbookCatalog";
+import { loadCatalogTheme } from "../emoji/handbookCatalog";
 import { CATALOG_INDEX } from "../emoji/handbookCatalog.index.generated";
 import { registerCatalogSearch } from "../emoji/catalogSearchIndex";
 import { subscribeExtraThemes } from "../emoji/registry";
@@ -896,9 +896,9 @@ function StateBlock({
 
 export function LibraryPage({ from, initialScope }: Props) {
   const [status, setStatus] = useState<LoadState>("loading");
-  /** 首屏只用轻量索引；完整素材清单在打开包详情时再加载 */
+  /** 首屏只用轻量索引；完整素材清单按包拆成 JSON，打开哪个包才取哪个 */
   const catalogIndex = CATALOG_INDEX;
-  const [catalogFull, setCatalogFull] = useState<EmojiTheme[] | null>(null);
+  const [catalogDetails, setCatalogDetails] = useState<Record<string, EmojiTheme>>({});
   const [importedThemes, setImportedThemes] = useState<EmojiTheme[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [loadError, setLoadError] = useState("未知错误");
@@ -1007,10 +1007,23 @@ export function LibraryPage({ from, initialScope }: Props) {
   useEffect(() => deferAfterPaint(() => void loadLibraryBootstrap()), []);
 
   const catalogPacks = useMemo(() => {
-    if (catalogFull) return buildPacks(catalogFull, []);
-    if (catalogIndex) return buildIndexPacks(catalogIndex, []);
-    return [];
-  }, [catalogFull, catalogIndex]);
+    if (!catalogIndex) return [];
+    // 索引已含 124 个包摘要；打开过详情的包把素材清单合进来（包 id 不变，
+    // 当前选中的包会从摘要自动变成带素材的完整包）。
+    return buildIndexPacks(catalogIndex, []).map((pack) => {
+      const theme = pack.slug ? catalogDetails[pack.slug] : undefined;
+      if (!theme) return pack;
+      return {
+        ...pack,
+        assets: theme.assets,
+        coverAssets: theme.assets.slice(0, 4),
+        animated: theme.animated,
+        count: theme.count,
+        bytes: theme.bytes,
+        formats: theme.formats,
+      };
+    });
+  }, [catalogDetails, catalogIndex]);
 
   /** 模板包：条目摘要 + 构建期生成的封面地址与整包体积，运行时不再渲染 SVG */
   const templatePackViews = useMemo(
@@ -1242,19 +1255,24 @@ export function LibraryPage({ from, initialScope }: Props) {
     window.location.assign(from || "/boards");
   }, [from]);
 
-  /** 打开包详情时才把完整素材清单拉下来；首屏只靠索引渲染卡片 */
-  const loadCatalogDetail = useCallback(async () => {
-    if (catalogFull) return;
-    setDetailLoading(true);
-    try {
-      setCatalogFull(await loadCatalogThemes());
-    } catch (err) {
-      console.warn("[library] 目录加载失败", err);
-      setNotice("包内素材加载失败，请重试");
-    } finally {
-      setDetailLoading(false);
-    }
-  }, [catalogFull]);
+  /** 打开包详情时才取当前包的素材清单（静态 JSON，平均 22KB）；首屏只靠索引渲染卡片 */
+  const loadCatalogDetail = useCallback(
+    async (slug: string) => {
+      if (catalogDetails[slug]) return;
+      setDetailLoading(true);
+      try {
+        const theme = await loadCatalogTheme(slug);
+        if (!theme) return;
+        setCatalogDetails((prev) => (prev[slug] ? prev : { ...prev, [slug]: theme }));
+      } catch (err) {
+        console.warn("[library] 目录包加载失败", err);
+        setNotice("包内素材加载失败，请重试");
+      } finally {
+        setDetailLoading(false);
+      }
+    },
+    [catalogDetails],
+  );
 
   const openPack = useCallback(
     (pack: LibraryPack) => {
@@ -1262,7 +1280,9 @@ export function LibraryPage({ from, initialScope }: Props) {
       setActiveFontId(null);
       setSelectedId(null);
       window.scrollTo({ top: 0, behavior: "smooth" });
-      if (pack.origin === "catalog" && !pack.assets.length) void loadCatalogDetail();
+      if (pack.origin === "catalog" && pack.slug && !pack.assets.length) {
+        void loadCatalogDetail(pack.slug);
+      }
     },
     [loadCatalogDetail],
   );
@@ -1811,13 +1831,13 @@ export function LibraryPage({ from, initialScope }: Props) {
                     <button
                       type="button"
                       className="wb-libpage__primary"
-                      onClick={() => void loadCatalogDetail()}
+                      onClick={() => activePack.slug && void loadCatalogDetail(activePack.slug)}
                     >
                       重新加载
                     </button>
                   }
                 >
-                  网络或本地缓存异常；重试会重新读取完整目录。
+                  网络或本地缓存异常；重试会重新拉取当前包的素材清单。
                 </StateBlock>
               ) : (
                 <StateBlock

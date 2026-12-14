@@ -15,7 +15,12 @@ import { BUILTIN_ASSETS, BUILTIN_THEME_STATS } from "./manifest.generated";
 import { getExtraThemes, removeExtraTheme } from "./registry";
 import { installedCatalogThemes } from "../installedCatalog";
 import { deferAfterPaint } from "../../ui/deferAfterPaint";
-import { listCatalogThemes, loadCatalogThemes } from "./handbookCatalog";
+import {
+  catalogSlugOfAssetId,
+  catalogSlugOfFileId,
+  listCatalogThemes,
+  loadCatalogTheme,
+} from "./handbookCatalog";
 import { deleteAssets, thumbCacheKey } from "./store";
 import type { DownloadPackSeed, EmojiAsset, EmojiAssetSeed, EmojiTheme } from "./types";
 
@@ -327,8 +332,9 @@ export function assetOfId(id: string | null): EmojiAsset | null {
     const hit = theme.assets.find((asset) => asset.id === id);
     if (hit) return hit;
   }
-  // 目录数据按需加载：还没加载时先触发，下一次反查即可命中
-  void loadCatalogThemes().catch(() => undefined);
+  // 目录数据按包加载：从素材 id 反解出包名，只补拉这一包，下次反查即可命中
+  const slug = catalogSlugOfAssetId(id);
+  if (slug) void loadCatalogTheme(slug).catch(() => undefined);
   return null;
 }
 
@@ -363,8 +369,9 @@ export function assetOfFileId(fileId: string | null | undefined): EmojiAsset | n
     const hit = theme.assets.find((asset) => emojiFileIdOf(asset.id) === fileId);
     if (hit) return hit;
   }
-  // 同上：目录尚未加载时触发一次，后续重试即可命中
-  void loadCatalogThemes().catch(() => undefined);
+  // 同上：按 fileId 反解包名，只补拉这一包
+  const slug = catalogSlugOfFileId(fileId);
+  if (slug) void loadCatalogTheme(slug).catch(() => undefined);
   return null;
 }
 
