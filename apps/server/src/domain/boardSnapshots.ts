@@ -87,10 +87,10 @@ export async function takeSnapshot(boardId: string): Promise<number | null> {
     if (previous.rowCount && snapshotsContentEqual(previousElements, elements)) return null;
 
     await pool.query(
-      `insert into board_snapshots (board_id, seq, state)
-       values ($1, $2, $3::jsonb)
+      `insert into board_snapshots (board_id, seq, state, element_count)
+       values ($1, $2, $3::jsonb, $4)
        on conflict (board_id, seq) do nothing`,
-      [boardId, seq, JSON.stringify({ elements, fonts })],
+      [boardId, seq, JSON.stringify({ elements, fonts }), elements.length],
     );
     // 只留最近 SNAPSHOT_KEEP 份：老的压缩点没有补拉价值，留着只会拖慢 max(seq) 查询。
     // 但归档边界快照（0029）必须一直保留：它是「最早可回滚版本」的重放起点。

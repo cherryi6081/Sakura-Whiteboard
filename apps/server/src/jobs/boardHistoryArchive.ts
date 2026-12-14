@@ -226,10 +226,10 @@ export async function archiveBoardHistory(
     const boundary = await reconstructBoardAt(boardId, plan.throughSeq, client);
     const elements = snapshotElementsFromState(boundary.visible);
     await client.query(
-      `insert into board_snapshots (board_id, seq, state)
-       values ($1, $2, $3::jsonb)
+      `insert into board_snapshots (board_id, seq, state, element_count)
+       values ($1, $2, $3::jsonb, $4)
        on conflict (board_id, seq) do nothing`,
-      [boardId, plan.throughSeq, JSON.stringify({ elements, fonts: sceneFontManifest(elements) })],
+      [boardId, plan.throughSeq, JSON.stringify({ elements, fonts: sceneFontManifest(elements) }), elements.length],
     );
 
     const moved = await client.query<{ seq: string }>(

@@ -248,9 +248,11 @@ export async function listBoardHistory(
     elementOnly
       ? Promise.resolve({ rows: [] as SnapshotHistoryRow[] })
       : db.query<SnapshotHistoryRow>(
+          // 0031：element_count 是写入时落好的列，避免每次解整板 jsonb 只为数数组长度
           `select s.seq, s.created_at,
-                  case when jsonb_typeof(s.state->'elements') = 'array'
-                       then jsonb_array_length(s.state->'elements') else 0 end as element_count
+                  coalesce(s.element_count,
+                           case when jsonb_typeof(s.state->'elements') = 'array'
+                                then jsonb_array_length(s.state->'elements') else 0 end) as element_count
              from board_snapshots s
             where s.board_id = $1 and s.seq > 0
               and ($2::bigint is null or s.seq < $2::bigint)
