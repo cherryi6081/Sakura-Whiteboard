@@ -42,6 +42,12 @@ export type CanvasBridge = {
 export type CollabCache = {
   getSeq: (boardId: string) => Promise<number | null>;
   writeScene: (boardId: string, elements: readonly SceneElement[], seq: number) => Promise<void>;
+  /** 增量落盘：只写本次变化的元素（`element` 为空表示删除），不整板重写 */
+  writeElements: (
+    boardId: string,
+    changes: readonly { elementId: string; element: Record<string, unknown> | null }[],
+    seq: number,
+  ) => Promise<void>;
   enqueue: (boardId: string, ops: readonly ElementOp[]) => Promise<void>;
   listQueued: (boardId: string) => Promise<readonly { op: ElementOp }[]>;
   removeQueued: (opIds: readonly string[]) => Promise<void>;
@@ -136,6 +142,14 @@ const MAX_SETTLED_IDS = 4000;
 const MAX_CURSORS = 40;
 /** 光标上行节流：约 16Hz，够顺滑又不至于每个 pointermove 都发一帧 */
 const CURSOR_INTERVAL_MS = 60;
+/**
+ * 缓存落盘合并窗口。
+ *
+ * 写的是缓存而不是权威数据：400ms 的窗口让单元素拖动从「每 150ms 整板重写」
+ * 降到「每 400ms 写 1 条」，代价是极端情况下刷新会丢掉最近 400ms 的本地编辑
+ * （服务端权威数据不缺，重连补拉就能收敛）。
+ */
+const PERSIST_INTERVAL_MS = 400;
 
 /**
  * M2-C5 协作控制器：
@@ -207,6 +221,11 @@ export function createBoardCollab(options: {
   let pointerDown = false;
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let persistTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * 待增量落盘的元素：`null` 表示该元素已删除。
+   * 直接复用 derive / 远端应用产出的 op，不再为了落盘整板克隆一遍场景。
+   */
+  const dirtyElements = new Map<string, Record<string, unknown> | null>();
   /** 被服务端限流后的补发定时器：op 仍在本地队列里，退避后整队重发（服务端按 opId 幂等） */
   let rateRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let persistSeq: number | null = null;
@@ -292,7 +311,11 @@ export function createBoardCollab(options: {
     emit();
   };
 
-  /** 本地/远端应用完成后 150ms 合并落盘，避免每个 op 都整板重写。 */
+  /** 记录一条 op 真正改到的元素，攒到合并窗口后只写这些（P0-1）。 */
+  const markDirty = (op: ElementOp) => {
+    dirtyElements.set(op.id, op.kind === "upsert" ? op.data : null);
+  };
+
   const schedulePersist = (seq?: number) => {
     if (typeof seq === "number") persistSeq = Math.max(persistSeq ?? 0, seq);
     if (persistTimer !== null) return;
@@ -300,14 +323,21 @@ export function createBoardCollab(options: {
       persistTimer = null;
       const target = persistSeq ?? state.cacheSeq ?? 0;
       persistSeq = null;
-      void persistSceneAndSeq(target);
-    }, 150);
+      if (dirtyElements.size === 0) return;
+      const changes = [...dirtyElements].map(([elementId, element]) => ({ elementId, element }));
+      dirtyElements.clear();
+      void safe(() => cache.writeElements(state.boardId, changes, target), undefined).then(() => {
+        state.cacheSeq = Math.max(state.cacheSeq ?? 0, target);
+        emit();
+      });
+    }, PERSIST_INTERVAL_MS);
   };
 
   const submit = (ops: readonly ElementOp[]) => {
     if (ops.length === 0) return;
     if (!canWrite()) return;
     const batch: OpBatch = { boardId: state.boardId, clientId, ops: [...ops] };
+    for (const op of ops) markDirty(op);
 
     if (!state.joined || !socket) {
       void persistEnqueue(ops);
@@ -367,6 +397,7 @@ export function createBoardCollab(options: {
 
     state.appliedRemote += 1;
     state.lastApplySeq = payload.seq;
+    markDirty(payload.op);
     schedulePersist(payload.seq);
     emit();
   };

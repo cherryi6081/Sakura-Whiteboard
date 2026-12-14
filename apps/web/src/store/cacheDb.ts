@@ -17,8 +17,9 @@ import {
  *   重连后按 queueId 顺序补发，服务端再按 `opId` 幂等去重。
  * - `meta`：每块板的同步水位 `seq` 与 `lastAccessAt`，TTL 清理用。
  *
- * 已知边界：元素 store 采用"整板覆盖写"（先按 boardId 删除再写当前场景），
- * 没有做逐元素增量；对当前量级（单板几百元素）足够，M3 再按需优化。
+ * 已知边界：元素 store 的主键是 `[boardId, elementId]`，
+ * - 编辑中的高频落盘走 `writeCachedElements`（只写本次变化的元素/删键，见 P0-1）；
+ * - `writeCachedScene` 只在「开板落快照 / 补拉后重载 / 快照重载」这类整体替换时用。
  */
 
 type StoredElement = {
@@ -194,6 +195,63 @@ export async function writeCachedScene(
   });
 }
 
+/** 一次增量落盘的条目：`element` 为空表示该元素被删除（墓碑不留在缓存里）。 */
+export type CachedElementChange = {
+  elementId: string;
+  element?: Record<string, unknown> | null;
+};
+
+/**
+ * 增量落盘（P0-1）：只 put 本次变化的元素、delete 被删掉的键，meta 同事务更新。
+ *
+ * 与 `writeCachedScene` 共用 `[boardId, elementId]` 主键，读路径不用改；
+ * 单元素拖动时写入从「整板 N 条」降到「1 条」，且不再整板结构化克隆。
+ */
+export async function writeCachedElements(
+  boardId: string,
+  changes: readonly CachedElementChange[],
+  seq: number,
+): Promise<void> {
+  const db = await openCacheDb();
+  const stamp = now();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction([CACHE_STORES.elements, CACHE_STORES.meta], 'readwrite');
+    const elementStore = tx.objectStore(CACHE_STORES.elements);
+    const metaStore = tx.objectStore(CACHE_STORES.meta);
+
+    for (const change of changes) {
+      if (!change.elementId) continue;
+      if (change.element && change.element.isDeleted !== true) {
+        elementStore.put({
+          boardId,
+          elementId: change.elementId,
+          element: change.element,
+          updatedAt: stamp,
+        } satisfies StoredElement);
+      } else {
+        elementStore.delete([boardId, change.elementId]);
+      }
+    }
+
+    const metaReq = metaStore.get(boardId) as IDBRequest<StoredMeta | undefined>;
+    metaReq.onsuccess = () => {
+      const previous: StoredMeta | undefined = metaReq.result;
+      metaStore.put({
+        boardId,
+        seq: Math.max(seq, previous?.seq ?? 0),
+        updatedAt: stamp,
+        lastAccessAt: stamp,
+        // 增量写不带字体清单，保留上一次整板写落的映射
+        fonts: previous?.fonts,
+      } satisfies StoredMeta);
+    };
+
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error('write elements failed'));
+    tx.onabort = () => reject(tx.error ?? new Error('write elements aborted'));
+  });
+}
+
 /** 读一块板的首帧缩略图；没有或库不可用时返回 null（页面回退线稿占位）。 */
 export async function readBoardThumb(owner: string, boardId: string): Promise<StoredThumb | null> {
   const db = await openCacheDb();
@@ -286,6 +344,8 @@ export async function migrateBoardThumbs(
       seq: previous?.seq ?? 0,
       updatedAt: previous?.updatedAt ?? now(),
       lastAccessAt: now(),
+      // 只更新访问时间，别把整板写时落的字体映射冲掉（否则每次开板都要现算一遍）
+      fonts: previous?.fonts,
     } satisfies StoredMeta);
   };
   await done(tx);

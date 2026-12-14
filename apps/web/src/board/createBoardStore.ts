@@ -15,6 +15,7 @@ import {
   getCachedSeq,
   listQueuedOps,
   removeQueuedOps,
+  writeCachedElements,
   writeCachedScene,
 } from "../store/cacheDb";
 import { createWriterLease, type WriterLeaseSnapshot } from "../store/writerLease";
@@ -35,7 +36,9 @@ import { resolveTabIdentity, type GuestUser, type TabHandshakeEvent, type TabIde
 
 export type CacheWriteStats = {
   writes: number;
-  /** 非写者标签跳过整板快照写的次数（验收要看这个） */
+  /** 增量落盘次数（只写变化元素，P0-1 的验收口径） */
+  incrementalWrites: number;
+  /** 非写者标签跳过元素写（整板/增量）的次数 */
   skipped: number;
 };
 
@@ -95,13 +98,13 @@ export function createBoardStore(options: {
   let collabSnapshot: CollabSnapshot | null = null;
   let retiredConnections = 0;
 
-  const cacheStats: CacheWriteStats = { writes: 0, skipped: 0 };
+  const cacheStats: CacheWriteStats = { writes: 0, incrementalWrites: 0, skipped: 0 };
   const invalidation: CacheInvalidation = { count: 0, lastSeq: null, lastAt: null };
 
   const notify = () => options.onChange?.(snapshot());
 
   /**
-   * 缓存门禁：只有 Web Locks 的写者允许**整板覆盖写**；
+   * 缓存门禁：只有 Web Locks 的写者允许写元素（整板与增量都算）；
    * `enqueue/removeQueued` 因为按 `opId` 唯一键，不会互相覆盖，所有标签都可以写，
    * 否则非写者标签断线时自己的待发 op 会丢（见开发文档 §6 实现差异）。
    */
@@ -115,6 +118,25 @@ export function createBoardStore(options: {
       await writeCachedScene(targetBoardId, elements, seq);
       cacheStats.writes += 1;
       // 失效通知：同板其它标签收到后知道"缓存水位可能变了"
+      try {
+        channel?.postMessage({
+          type: "cache:updated",
+          boardId: targetBoardId,
+          seq,
+          at: Date.now(),
+        } satisfies CacheInvalidationMessage);
+      } catch {
+        /* channel 已关闭 */
+      }
+    },
+    writeElements: async (targetBoardId, changes, seq) => {
+      if (!lease?.isWriter()) {
+        cacheStats.skipped += 1;
+        return;
+      }
+      await writeCachedElements(targetBoardId, changes, seq);
+      cacheStats.incrementalWrites += 1;
+      // 增量写也会推进缓存水位，同板其它标签要能感知
       try {
         channel?.postMessage({
           type: "cache:updated",
