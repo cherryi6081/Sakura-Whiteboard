@@ -35,6 +35,6 @@ describe("目录素材反查", () => {
 
   it("未添加到内置时仍能按 fileId 找回历史元素引用的目录素材", () => {
     const asset = assetOfFileId("emoji_sakura_emoji_ribbon-bows_047");
-    expect(asset?.file).toBe("handbook/ribbon-bows/047.png");
+    expect(asset?.file).toBe("handbook/ribbon-bows/047.webp");
   });
 });

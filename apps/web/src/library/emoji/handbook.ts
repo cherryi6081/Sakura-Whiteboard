@@ -51,10 +51,12 @@ const bundleIdOf = (slug: string) => `bundle.${slug}`;
 
 function summarize(assets: EmojiAsset[]) {
   const dimCounts = new Map<string, number>();
+  const formats = new Set<string>();
   let bytes = 0;
   for (const asset of assets) {
     const dim = `${asset.width}×${asset.height}`;
     dimCounts.set(dim, (dimCounts.get(dim) ?? 0) + 1);
+    formats.add(asset.format.toUpperCase());
     bytes += asset.bytes;
   }
   const dims = [...dimCounts.entries()]
@@ -62,7 +64,7 @@ function summarize(assets: EmojiAsset[]) {
     .slice(0, 3)
     .map(([dim]) => dim)
     .join(" / ");
-  return { bytes, formats: "PNG", dims };
+  return { bytes, formats: [...formats].join(" / "), dims };
 }
 
 function buildTheme(seed: HandbookThemeSeed): EmojiTheme | null {

@@ -518,9 +518,13 @@ export async function downloadEmojiAsset(asset: EmojiAsset): Promise<void> {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  const ext = asset.sourceFile.includes(".")
-    ? asset.sourceFile.split(".").pop()
-    : asset.format;
+  // 目录/内置素材的文件名就是实际格式（PNG 已批量转 WebP）；
+  // 导入素材没有 file，退回原文件名，再退回 seed 的 format
+  const ext = asset.file?.includes(".")
+    ? asset.file.split(".").pop()
+    : asset.sourceFile.includes(".")
+      ? asset.sourceFile.split(".").pop()
+      : asset.format;
   anchor.download = `${asset.name}.${ext}`;
   document.body.append(anchor);
   anchor.click();

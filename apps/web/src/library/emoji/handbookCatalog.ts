@@ -1239,7 +1239,7 @@ function buildTheme(seed: CatalogThemeSeed): EmojiTheme | null {
     hash: item.hash,
     frames: item.frames,
     durationMs: item.durationMs,
-    animated: item.format === "gif",
+    animated: item.format === "gif" || item.frames > 1,
     tags: config.tags,
     source: "catalog",
     packId: `catalog.${seed.slug}`,
