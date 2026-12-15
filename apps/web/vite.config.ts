@@ -30,7 +30,15 @@ export default defineConfig(({ mode }) => {
       watch: {
         // 跳过历史调试产物目录：.spike 下残留 700MB 的 puppeteer Chrome 配置，
         // 逐个文件建 watcher 会让启动后长时间占满 CPU、请求排队
-        ignored: ["**/.spike/**", "**/.verify/**", "**/_preview/**"],
+        // public/handbook（约 970MB / 1.1 万文件）与 dist 同理：静态资源不参与 HMR，
+        // 不忽略会让首批请求排队数分钟
+        ignored: [
+          "**/.spike/**",
+          "**/.verify/**",
+          "**/_preview/**",
+          "**/public/handbook/**",
+          "**/dist/**",
+        ],
       },
       proxy: {
         // 不能 changeOrigin：服务端 sameOriginOnly 比较 Origin 与 Host，
