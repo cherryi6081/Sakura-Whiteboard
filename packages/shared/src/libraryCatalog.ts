@@ -1,5 +1,5 @@
 /**
- * 素材库目录项白名单（2026-11-29 / 2026-12-01 / 2026-12-04 / 2026-12-05 / 2026-12-07 / 2026-12-13 批次）。
+ * 素材库目录项白名单（2026-11-29 / 2026-12-01 / 2026-12-04 / 2026-12-05 / 2026-12-07 / 2026-12-13 / 2026-12-15 批次）。
  *
  * 与 `apps/web/src/library/emoji/handbookCatalog.generated.ts` 的 slug 保持一致：
  * 服务端只接受这些 slug，避免客户端把任意字符串写进账号素材库。
@@ -132,6 +132,13 @@ export const LIBRARY_CATALOG_SLUGS = [
   'sanrio-pitatto-friends',
   'l1156',
   'miffy-daily-onomatopoeia',
+  // 2026-12-15 从 12-15 表情包导入的六个表情包
+  'k2024',
+  'office-cat-nana',
+  'l1181',
+  'slightly-surreal-sanrio',
+  'animated-dog-emoji',
+  'fuwamochi-usachan',
 ] as const;
 
 export type LibraryCatalogSlug = (typeof LIBRARY_CATALOG_SLUGS)[number];
