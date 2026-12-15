@@ -60,6 +60,29 @@ export type RejectedPayload = {
   retryAfterMs?: number;
 };
 
+/** P1-6：`ops:apply` 里的一条已落库 op（字段与单条 `op:apply` 对齐，省略 boardId/at） */
+export type AppliedOpEntry = {
+  seq: number;
+  op: ElementOp;
+  applied: boolean;
+  stale: boolean;
+  by: string;
+};
+
+/** P1-6：批量下行。一个上行批次最多对应一条，客户端合并后一次 updateScene。 */
+export type ApplyBatchPayload = {
+  boardId: string;
+  ops: AppliedOpEntry[];
+  at?: number;
+};
+
+/** P1-6：批量 ack，一条消息覆盖整批（与 `op:ack` 逐条等价，按 opId 幂等处理） */
+export type AckBatchPayload = {
+  boardId: string;
+  acks: AckPayload[];
+  at?: number;
+};
+
 export type PresenceUserPayload = {
   identity: string;
   color: string;
@@ -190,6 +213,9 @@ export type BoardSocketHandlers = {
   onJoinError: (code: string) => void;
   onAck: (payload: AckPayload) => void;
   onApply: (payload: ApplyPayload) => void;
+  /** P1-6：批量下行（join 时声明 `batchedOps: true` 后服务端才会用） */
+  onAckBatch?: (payload: AckBatchPayload) => void;
+  onApplyBatch?: (payload: ApplyBatchPayload) => void;
   onRejected: (payload: RejectedPayload) => void;
   onPresence: (payload: PresenceStatePayload) => void;
   onCursorFrame: (payload: CursorFramePayload) => void;
@@ -244,7 +270,7 @@ export function createBoardSocket(options: {
     auth: { boardId, clientId, viewOnly, tabId },
   });
 
-  const joinPayload = { boardId, clientId, viewOnly, tabId };
+  const joinPayload = { boardId, clientId, viewOnly, tabId, batchedOps: true };
   const join = () => {
     socket.emit("join", joinPayload, (res: { ok?: boolean; code?: string } | undefined) => {
       if (!res?.ok) handlers.onJoinError(res?.code ?? "INTERNAL");
@@ -263,6 +289,15 @@ export function createBoardSocket(options: {
   socket.on("join:error", (payload: { code?: string } | undefined) => handlers.onJoinError(payload?.code ?? "INTERNAL"));
   socket.on("op:ack", handlers.onAck);
   socket.on("op:apply", handlers.onApply);
+  // P1-6：批量事件。服务端按 join 的能力位决定发哪一种；两种都保留一个版本周期。
+  socket.on("ops:ack", (payload: AckBatchPayload | undefined) => {
+    if (!payload || !Array.isArray(payload.acks)) return;
+    handlers.onAckBatch?.(payload);
+  });
+  socket.on("ops:apply", (payload: ApplyBatchPayload | undefined) => {
+    if (!payload || !Array.isArray(payload.ops)) return;
+    handlers.onApplyBatch?.(payload);
+  });
   socket.on("op:rejected", handlers.onRejected);
   socket.on("presence:state", handlers.onPresence);
   socket.on("presence:cursor:frame", handlers.onCursorFrame);

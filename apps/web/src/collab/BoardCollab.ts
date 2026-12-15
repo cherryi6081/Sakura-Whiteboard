@@ -1,10 +1,12 @@
 import { LIMITS, type ElementOp, type OpBatch } from "@whiteboard/shared";
 import { decideResync } from "../store/cachePolicy";
 import { fetchOpsPage, fetchSnapshot, type PulledOp } from "./boardApi";
-import { decideRemoteApply } from "./lww";
+import { mergeRemoteOps } from "./remoteMerge";
 import {
   createBoardSocket,
+  type AckBatchPayload,
   type AckPayload,
+  type ApplyBatchPayload,
   type ApplyPayload,
   type BoardResetPayload,
   type BoardSocket,
@@ -155,8 +157,10 @@ const PERSIST_INTERVAL_MS = 400;
  * M2-C5 协作控制器：
  *
  * - 上行：`BoardCanvas.onOps` → `submit`；**先落 IndexedDB 队列，再发 `op:submit`**，
- *   收到 `op:ack` / 终态 `op:rejected` 才从队列删除。断线与刷新都能续传，服务端按 `opId` 幂等。
- * - 下行：`op:apply` 按 LWW 合并后 `updateScene(NEVER)`，不进本地撤销栈；指针按下期间排队。
+ *   收到 `op:ack` / `ops:ack` / 终态 `op:rejected` 才从队列删除。断线与刷新都能续传，服务端按 `opId` 幂等。
+ * - 下行：`ops:apply` 是批量事件（一个上行批次一条），批内按元素用 LWW 合并成最终态后**一次**
+ *   `updateScene(NEVER)`，不进本地撤销栈；单条 `op:apply` 保留一个版本周期（补拉、胜者补发仍在用）。
+ *   指针按下期间整批排队，抬指后与其它积压一起合并回放。
  * - 启动顺序：页面先用本地缓存渲染（`loadScene`），随后 `join` 拿服务端 `last_seq`，
  *   再用 `since = 本地缓存 seq` 调 REST 补拉；落后超过阈值或接口要求 `resync` 时整板快照重载。
  * - viewer 不产 op；服务端仍然独立拒绝写（见 server `resolveJoinRole`）。
@@ -283,11 +287,15 @@ export function createBoardCollab(options: {
     emit();
   };
 
-  const markSettled = (opId: string) => {
-    settledOpIds.add(opId);
+  const markSettledMany = (opIds: readonly string[]) => {
+    if (opIds.length === 0) return;
+    for (const opId of opIds) settledOpIds.add(opId);
     if (settledOpIds.size > MAX_SETTLED_IDS) settledOpIds.clear();
-    void safe(() => cache.removeQueued([opId]), undefined).then(refreshQueuedOps);
+    // 一条 100 op 的批量 ack 只做一次 IndexedDB 事务，而不是 100 次
+    void safe(() => cache.removeQueued(opIds), undefined).then(refreshQueuedOps);
   };
+
+  const markSettled = (opId: string) => markSettledMany([opId]);
 
   /**
    * 先落盘再发送。若 ack 比落盘更快（同一 tick 内），落盘完成后立刻按 `settledOpIds` 删除。
@@ -357,50 +365,44 @@ export function createBoardCollab(options: {
     emit();
   };
 
-  const applyOne = (payload: ApplyPayload) => {
+  /**
+   * P1-6：一批远端 op 合并后**只做一次** `updateScene`。
+   *
+   * 单条 `op:apply`（旧协议、补拉、胜者补发）与批量 `ops:apply` 走同一条路径，
+   * 语义与逐条应用一致：LWW 落败的 op 不改场景，也不进增量落盘的 dirty 集合。
+   */
+  const applyMany = (items: readonly ApplyPayload[]) => {
+    if (items.length === 0) return;
     const bridge = options.getBridge();
     if (!bridge) {
-      pendingRemote.push(payload);
-      state.deferredRemote += 1;
+      pendingRemote.push(...items);
+      state.deferredRemote += items.length;
       emit();
       return;
     }
 
-    const current = bridge.getElements();
-    const index = current.findIndex((el) => el.id === payload.op.id);
-    const local = index >= 0 ? current[index] : null;
+    const merged = mergeRemoteOps(bridge.getElements() as SceneElement[], items.map((item) => item.op));
+    if (merged.elements) bridge.applyRemoteElements(merged.elements);
 
-    if (decideRemoteApply(local, payload.op) === "ignore") {
-      state.ignoredRemote += 1;
+    state.ignoredRemote += merged.ignored;
+    if (merged.applied.length === 0) {
       emit();
       return;
     }
 
-    if (payload.op.kind === "upsert") {
-      const incoming = { ...(payload.op.data as SceneElement) };
-      // 以 op 的版本字段为准，避免 data 与 op 不一致
-      incoming.id = payload.op.id;
-      incoming.version = payload.op.version;
-      incoming.versionNonce = payload.op.versionNonce;
-      incoming.isDeleted = false;
-
-      const next = index >= 0 ? current.map((el, i) => (i === index ? incoming : el)) : [...current, incoming];
-      bridge.applyRemoteElements(next);
-    } else {
-      if (index < 0) {
-        state.ignoredRemote += 1;
-        emit();
-        return;
-      }
-      bridge.applyRemoteElements(current.filter((_, i) => i !== index));
+    state.appliedRemote += merged.applied.length;
+    let maxSeq = 0;
+    for (const item of items) {
+      if (item.seq > maxSeq) maxSeq = item.seq;
     }
-
-    state.appliedRemote += 1;
-    state.lastApplySeq = payload.seq;
-    markDirty(payload.op);
-    schedulePersist(payload.seq);
+    // 水位只前进：重复提交回带的历史 seq 不能把 lastApplySeq 拉回去
+    state.lastApplySeq = Math.max(state.lastApplySeq ?? 0, maxSeq);
+    for (const op of merged.applied) markDirty(op);
+    schedulePersist(maxSeq);
     emit();
   };
+
+  const applyOne = (payload: ApplyPayload) => applyMany([payload]);
 
   const handleApply = (payload: ApplyPayload) => {
     // 本地指针按下时先排队，抬指后再应用，避免打断绘制
@@ -413,12 +415,30 @@ export function createBoardCollab(options: {
     applyOne(payload);
   };
 
-  const flushPending = () => {
-    if (pointerDown) return;
-    while (pendingRemote.length > 0) {
-      const next = pendingRemote.shift();
-      if (next) applyOne(next);
+  /** P1-6：批量下行。指针按下期间整批排队，抬指后与其它待回放 op 合并成一次 updateScene。 */
+  const handleApplyBatch = (payload: ApplyBatchPayload) => {
+    if (payload.boardId !== state.boardId) return;
+    const items: ApplyPayload[] = payload.ops.map((entry) => ({
+      boardId: payload.boardId,
+      seq: entry.seq,
+      op: entry.op,
+      applied: entry.applied,
+      stale: entry.stale,
+      by: entry.by,
+    }));
+    if (pointerDown) {
+      pendingRemote.push(...items);
+      state.deferredRemote += items.length;
+      emit();
+      return;
     }
+    applyMany(items);
+  };
+
+  const flushPending = () => {
+    if (pointerDown || pendingRemote.length === 0) return;
+    // 积压的远端 op 一次合并应用：摘指针后可能有多个批次的积压
+    applyMany(pendingRemote.splice(0, pendingRemote.length));
   };
 
   const scheduleFlushPending = () => {
@@ -485,10 +505,10 @@ export function createBoardCollab(options: {
         emit();
         return true;
       }
-      for (const item of res.data.ops) {
-        applyOne(toApplyPayload(item));
-        pulled += 1;
-      }
+      // 一页（≤500 条）合并成一次 updateScene：补拉是「慢路径」，更容易一次积压大量 op
+      const pageOps: ApplyPayload[] = res.data.ops.map((item) => toApplyPayload(item));
+      if (pageOps.length > 0) applyMany(pageOps);
+      pulled += pageOps.length;
       state.pullPages += 1;
       cursor = res.data.nextSince;
       if (!res.data.hasMore || cursor >= res.data.lastSeq || cursor >= untilSeq) break;
@@ -606,17 +626,34 @@ export function createBoardCollab(options: {
     emit();
   };
 
-  const handleAck = (payload: AckPayload) => {
-    state.lastAck = payload;
-    state.staleIds = payload.stale;
+  /** 单条 ack（旧协议）与批量 ack（P1-6）共用：删队列、推进缓存水位、累计 stale。 */
+  const applyAcks = (acks: readonly AckPayload[]) => {
+    if (acks.length === 0) return;
+    const settled: string[] = [];
+    const staleIds: string[] = [];
+    let maxSeq = 0;
+    for (const ack of acks) {
+      state.lastAck = ack;
+      settled.push(ack.opId);
+      if (ack.seq > maxSeq) maxSeq = ack.seq;
+      staleIds.push(...ack.stale);
+    }
+    state.staleIds = staleIds;
     // op 已落库（含 duplicate），可以从待发队列删除
-    markSettled(payload.opId);
-    schedulePersist(payload.seq);
-    if (payload.stale.length > 0) {
-      // 服务端会把 LWW 胜者的 op:apply 广播给同 room（含自己），由下行 LWW 自动收敛
-      console.warn(`[collab] op ${payload.opId} 被判 stale，等待胜者 op:apply 收敛：${payload.stale.join(",")}`);
+    markSettledMany(settled);
+    schedulePersist(maxSeq);
+    if (staleIds.length > 0) {
+      // 服务端会补发 LWW 胜者（批量协议下只补发给落败的提交者），由下行 LWW 自动收敛
+      console.warn(`[collab] ${staleIds.length} 条 op 被判 stale，等待胜者收敛：${staleIds.join(",")}`);
     }
     emit();
+  };
+
+  const handleAck = (payload: AckPayload) => applyAcks([payload]);
+
+  const handleAckBatch = (payload: AckBatchPayload) => {
+    if (payload.boardId !== state.boardId) return;
+    applyAcks(payload.acks);
   };
 
   /**
@@ -875,6 +912,8 @@ export function createBoardCollab(options: {
           },
           onAck: handleAck,
           onApply: handleApply,
+          onAckBatch: handleAckBatch,
+          onApplyBatch: handleApplyBatch,
           onRejected: handleRejected,
           onPresence: handlePresence,
           onCursorFrame: handleCursorFrame,

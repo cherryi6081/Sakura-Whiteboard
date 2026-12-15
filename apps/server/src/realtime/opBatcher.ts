@@ -1,7 +1,7 @@
 import type { ElementOp } from '@whiteboard/shared';
 import { logger } from '../infra/logger.js';
 import { markBoardEdited } from '../jobs/lastEditedFlush.js';
-import { getBoardLastSeq, persistOps, type PersistOpResult } from './opStore.js';
+import { getBoardLastSeq, persistOps, type PersistOpResult, type WinnerElementState } from './opStore.js';
 import {
   allocateSeqRange,
   claimOpIdemMany,
@@ -38,7 +38,15 @@ export type SubmitInput = {
 };
 
 export type SubmitOutcome =
-  | { kind: 'persisted'; opId: string; seq: number; applied: boolean; stale: boolean }
+  | {
+      kind: 'persisted';
+      opId: string;
+      seq: number;
+      applied: boolean;
+      stale: boolean;
+      /** LWW 落败时的当前胜者（批量下行只给提交者补发它） */
+      winner?: WinnerElementState;
+    }
   | { kind: 'duplicate'; opId: string; seq: number }
   | { kind: 'rejected'; opId: string; reason: 'IDEMPOTENT_IN_FLIGHT' | 'INTERNAL' };
 
@@ -222,6 +230,7 @@ async function flushOnce(boardId: string, items: Pending[]): Promise<void> {
       seq: seqs[index] as number,
       applied: result.applied,
       stale: result.stale,
+      ...(result.winner ? { winner: result.winner } : {}),
     });
   }
 

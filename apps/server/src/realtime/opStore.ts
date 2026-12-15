@@ -31,9 +31,20 @@ export type PersistOpInput = {
   rollbackId?: string | null;
 };
 
+/** LWW 落败时回带的胜者快照：调用方据此只给提交者补发一次胜者，不再广播落败 op。 */
+export type WinnerElementState = {
+  type: string;
+  version: number;
+  versionNonce: number;
+  isDeleted: boolean;
+  zindexKey: string;
+  data: Record<string, unknown>;
+};
+
 export type PersistOpResult = {
   applied: boolean;
   stale: boolean;
+  winner?: WinnerElementState;
 };
 
 export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpResult[]> {
@@ -144,7 +155,24 @@ export async function persistOps(inputs: PersistOpInput[]): Promise<PersistOpRes
         ],
       );
 
-      results.push({ applied: verdict.apply, stale: verdict.stale });
+      results.push({
+        applied: verdict.apply,
+        stale: verdict.stale,
+        // 落败时把「当前胜者」原样带回：未提交的任何客户端都不需要这条 op，
+        // 只有提交者本地可能还挂着失败版本，需要一次胜者补发才能收敛（P1-6）
+        ...(verdict.stale && row
+          ? {
+              winner: {
+                type: row.type,
+                version: Number(row.version),
+                versionNonce: Number(row.version_nonce),
+                isDeleted: row.is_deleted,
+                zindexKey: row.zindex_key,
+                data: row.data,
+              },
+            }
+          : {}),
+      });
     }
 
     // 一批只写一次水位；seq 在批内递增，取最大值即可

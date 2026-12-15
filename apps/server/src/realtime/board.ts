@@ -3,11 +3,12 @@ import { Server } from 'socket.io';
 import { createAdapter } from '@socket.io/redis-adapter';
 import { Redis } from 'ioredis';
 import { z } from 'zod';
-import { LIMITS, opSubmitSchema, type ShareCapability } from '@whiteboard/shared';
+import { LIMITS, opSubmitSchema, type ElementOp, type ShareCapability } from '@whiteboard/shared';
 import { config } from '../config.js';
 import { logger } from '../infra/logger.js';
 import { pool } from '../infra/db.js';
 import { createWriteBatcher } from './opBatcher.js';
+import type { WinnerElementState } from './opStore.js';
 import { resolveBoardAccess, type AccessRole } from '../domain/access.js';
 import { resolveIdentityFromCookieHeader, type Identity } from '../auth/identity.js';
 import { readShareSessionFromCookieHeader } from '../auth/shareSession.js';
@@ -57,6 +58,11 @@ const joinSchema = z.object({
    * M5-3：分享 token **不再**从这里传。匿名访客先用 `POST /api/share-sessions`
    * 换取 `wb_share` cookie，WS 握手时浏览器自动带上，服务端只认 cookie。
    */
+  /**
+   * P1-6：客户端声明自己支持批量下行（`ops:ack` / `ops:apply`）。
+   * 缺省 false = 老客户端，服务端继续按条回包（一个版本周期的双协议兼容）。
+   */
+  batchedOps: z.boolean().optional(),
 });
 
 type JoinPayload = z.infer<typeof joinSchema>;
@@ -86,6 +92,8 @@ type SocketState = {
   displayName: string;
   userId: string | null;
   guestId: string | null;
+  /** P1-6：批量下行能力位，来自 join；false 时走逐条 ack / op:apply 的旧协议 */
+  batchedOps: boolean;
 };
 
 /** 演示控制消息：只有可编辑成员能发，服务端逐条校验并扇出。 */
@@ -112,6 +120,26 @@ const stateOf = (socket: { data: Record<string, unknown> }): SocketState | null 
   (socket.data as Partial<SocketState>).boardId ? (socket.data as SocketState) : null;
 
 const roomOf = (boardId: string) => `board:${boardId}`;
+
+/**
+ * P1-6：把 LWW 胜者的当前落库状态还原成一条可回放的 op。
+ *
+ * 只发给 LWW 落败的提交者（其它客户端的场景里已经是胜者状态，无需重复下行）。
+ * `opId` 由 seq 派生：它不进幂等/队列，只用于客户端日志与排查。
+ */
+function winnerOpOf(elementId: string, seq: number, winner: WinnerElementState): ElementOp {
+  const base = {
+    opId: `stale_winner_${seq}`,
+    id: elementId,
+    type: winner.type as ElementOp['type'],
+    baseVersion: winner.version,
+    version: winner.version,
+    versionNonce: winner.versionNonce,
+  };
+  return winner.isDeleted
+    ? { ...base, kind: 'delete' }
+    : { ...base, kind: 'upsert', zindexKey: winner.zindexKey || 'a0', data: winner.data };
+}
 
 /**
  * presence 心跳定时器。**不能塞进 `socket.data`**：redis-adapter 的 `fetchSockets()`
@@ -316,7 +344,7 @@ export function attachRealtime(httpServer: HttpServer) {
         return;
       }
 
-      const { boardId, clientId, viewOnly = false, tabId: claimedTabId }: JoinPayload = parsed.data;
+      const { boardId, clientId, viewOnly = false, tabId: claimedTabId, batchedOps = false }: JoinPayload = parsed.data;
       // z.optional() 解构默认值会与 `string | undefined` 冲突，这里统一收敛成 `string | null`
       const tabId = claimedTabId ?? null;
 
@@ -371,6 +399,7 @@ export function attachRealtime(httpServer: HttpServer) {
           displayName,
           userId,
           guestId,
+          batchedOps,
         };
         socket.data = state;
         await socket.join(roomOf(boardId));
@@ -505,7 +534,90 @@ export function attachRealtime(httpServer: HttpServer) {
         }),
       );
 
-      // 按原顺序回包：ack 与 op:apply 的先后跟 op 提交顺序一致
+      // 批量下行（P1-6）：一个上行批次 = 1 条 `ops:ack` + 1 条 `ops:apply`（最多一个批次的量）。
+      // 广播排除发送者自己（本地已乐观应用）；落败 op 不广播，只把当前胜者补给提交者一次。
+      if (state.batchedOps) {
+        const acks: { opId: string; seq: number; stale: string[]; duplicate: boolean; applied: boolean }[] = [];
+        const changes: { seq: number; op: ElementOp; applied: boolean; stale: boolean; by: string }[] = [];
+        const winners: { seq: number; op: ElementOp }[] = [];
+        /**
+         * 重复提交（断线/刷新后补发队列）的 op：服务端已落库，不再广播，
+         * 但发送者刷新后本地场景可能恰好缺这条（队列已落盘、整板缓存还没写），
+         * 所以只对这一路把 op 原样回给它自己一次，幂等收敛。
+         */
+        const echoes: { seq: number; op: ElementOp; applied: boolean; stale: boolean; by: string }[] = [];
+
+        for (const [index, op] of batch.ops.entries()) {
+          // `writes` 与 `batch.ops` 同步生成，下标一定存在
+          const outcome = await writes[index]!;
+
+          if (outcome.kind === 'duplicate') {
+            acks.push({ opId: outcome.opId, seq: outcome.seq, stale: [], duplicate: true, applied: false });
+            echoes.push({ seq: outcome.seq, op, applied: true, stale: false, by: state.identity });
+            continue;
+          }
+          if (outcome.kind === 'rejected') {
+            socket.emit('op:rejected', { opId: outcome.opId, reason: outcome.reason });
+            continue;
+          }
+
+          acks.push({
+            opId: outcome.opId,
+            seq: outcome.seq,
+            stale: outcome.stale ? [op.id] : [],
+            duplicate: false,
+            applied: outcome.applied,
+          });
+
+          // 未生效的 op 没有改变任何客户端的状态，不必下行
+          if (outcome.applied) {
+            changes.push({ seq: outcome.seq, op, applied: true, stale: false, by: state.identity });
+          }
+          if (outcome.stale && outcome.winner) {
+            winners.push({ seq: outcome.seq, op: winnerOpOf(op.id, outcome.seq, outcome.winner) });
+          }
+        }
+
+        if (acks.length > 0) socket.emit('ops:ack', { boardId: state.boardId, acks, at: Date.now() });
+        if (changes.length > 0) {
+          ns.to(roomOf(state.boardId)).except(socket.id).emit('ops:apply', {
+            boardId: state.boardId,
+            ops: changes,
+            at: Date.now(),
+          });
+        }
+        // 胜者补发与重复提交回带都只发给本连接：其它客户端的场景已经是权威状态
+        if (echoes.length > 0) {
+          socket.emit('ops:apply', { boardId: state.boardId, ops: echoes, at: Date.now() });
+        }
+        for (const winner of winners) {
+          socket.emit('op:apply', {
+            boardId: state.boardId,
+            seq: winner.seq,
+            op: winner.op,
+            applied: true,
+            stale: false,
+            by: 'server',
+          });
+        }
+
+        // 一个批次一条日志：原来每条 op 一行 info（P1-8 会进一步降级）
+        logger.info(
+          {
+            instance: config.INSTANCE_ID,
+            boardId: state.boardId,
+            ops: batch.ops.length,
+            applied: changes.length,
+            stale: winners.length,
+            seqFrom: acks[0]?.seq ?? null,
+            seqTo: acks[acks.length - 1]?.seq ?? null,
+          },
+          'op batch persisted',
+        );
+        return;
+      }
+
+      // 按原顺序回包：ack 与 op:apply 的先后跟 op 提交顺序一致（旧协议，保留一个版本周期）
       for (const [index, op] of batch.ops.entries()) {
         // `writes` 与 `batch.ops` 同步生成，下标一定存在
         const outcome = await writes[index]!;
