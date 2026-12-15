@@ -43,6 +43,7 @@ import { cranePose } from "../cranePose";
 import { craneFlightFit } from "../craneClearance";
 import { waveTime } from "../waveField";
 import { CAM_DIST, readStageLayout, STAGE_H, STAGE_W } from "./stage";
+import { sceneAntialias, scenePixelRatio } from "./pixelRatio";
 
 const DEG2RAD = Math.PI / 180;
 
@@ -252,11 +253,10 @@ type Layout = {
 };
 
 /**
- * 与主 canvas 同一个上限：鹤克制在 8 个 draw call、几何很小，真正占显存的是
- * 这块全屏透明缓冲，DPR 必须和主 canvas 一致才不会让鹤比山体糊一档。
- * 想省显存只改这一个数（1.5 可省约四成缓冲，肉眼几乎看不出）。
+ * 鹤克制在 8 个 draw call、几何很小，真正占显存的是这块全屏透明缓冲，
+ * 所以像素比不在这里另定一套，统一走 pixelRatio.ts 的单块预算，
+ * 和主 canvas 保持同一档，鹤才不会比山体糊一档。
  */
-const MAX_PIXEL_RATIO = 2;
 
 export type CraneLayer = {
   update(time: number, sun: SunState): void;
@@ -267,11 +267,18 @@ export type CraneLayer = {
 };
 
 export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): CraneLayer {
+  // 与主 canvas 共用同一份像素预算；高 DPR 下同样关掉 MSAA（这里还有 premultiplied 合成，
+  // 亚像素墨线由着色器的 1px 保底负责，不依赖 MSAA）
+  const initialDpr = scenePixelRatio(
+    canvas.clientWidth || 1,
+    canvas.clientHeight || 1,
+    window.devicePixelRatio || 1,
+  );
   const renderer = new THREE.WebGLRenderer({
     canvas,
     alpha: true,
     premultipliedAlpha: true,
-    antialias: true,
+    antialias: sceneAntialias(initialDpr),
     powerPreference: "high-performance",
     depth: false,
     stencil: false,
@@ -541,7 +548,7 @@ export function createCraneLayer(canvas: HTMLCanvasElement, palette: Palette): C
       if (width <= 0 || height <= 0) return;
       viewportW = vw;
 
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
+      renderer.setPixelRatio(scenePixelRatio(width, height, window.devicePixelRatio || 1));
       renderer.setSize(width, height, false);
 
       // 与主 canvas 同一份舞台换算（stage.ts）：落点、缩放、视差补偿不会两边各算一套

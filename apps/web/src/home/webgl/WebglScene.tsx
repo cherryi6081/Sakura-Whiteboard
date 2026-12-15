@@ -100,6 +100,9 @@ export function WebglScene({
         handleRef.current = mountScene(canvas, {
           period: periodRef.current,
           onFirstFrame,
+          // 上下文运行期丢失（显存/GPU 进程被回收）：立刻回退 SVG，
+          // 让被 CSS 隐藏的山体与湖面重新出现，而不是留一层失效 canvas
+          onContextLost: () => onModeChange?.("svg"),
           craneCanvas: craneCanvasRef.current ?? undefined,
           branchCanvas: branchCanvas?.current ?? undefined,
           skyClock,

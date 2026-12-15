@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { createBranchMesh } from "./branches";
 import { createBlossomMesh } from "./blossoms";
+import { scenePixelRatio } from "./pixelRatio";
 import type { Palette } from "./palette";
 
 /**
@@ -39,7 +40,7 @@ export function createBranchTree(canvas: HTMLCanvasElement, palette: Palette): B
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     if (width <= 0 || height <= 0) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(scenePixelRatio(width, height, window.devicePixelRatio || 1));
     renderer.setSize(width, height, false);
     branches.layout(canvas);
     blossoms.layout(canvas);

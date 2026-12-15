@@ -7,6 +7,7 @@ import { createPetals } from "./petals";
 import { createBranchTree } from "./branchTree";
 import { createCraneLayer, type CraneLayer } from "./crane";
 import { layoutCamera } from "./stage";
+import { sceneAntialias, scenePixelRatio } from "./pixelRatio";
 import { waveTime } from "../waveField";
 import type { Period } from "../usePeriod";
 import type { SkyClock } from "../skyClock";
@@ -51,6 +52,12 @@ type MountOptions = {
    * 永远停在同一帧，不会出现「山已经变完、天空还在旧色」。
    */
   skyClock?: SkyClock;
+  /**
+   * 任一 WebGL 上下文丢失时回调：调用方据此切回 SVG。
+   * 与挂载失败不同，上下文丢失发生在场景已经跑起来之后，必须停掉渲染循环，
+   * 否则每一帧都会对着失效上下文提交 draw call（控制台刷 INVALID_OPERATION）。
+   */
+  onContextLost?: () => void;
 };
 
 function cloneSun(source: SunState): SunState {
@@ -78,14 +85,52 @@ function applySun(
 }
 
 export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): SceneHandle {
+  // 首帧的有效像素比和抗锯齿策略由同一份预算决定：1440×900 / DPR2 会被压到约 1.57×
+  const initialDpr = scenePixelRatio(
+    canvas.clientWidth || 1,
+    canvas.clientHeight || 1,
+    window.devicePixelRatio || 1,
+  );
   const renderer = new THREE.WebGLRenderer({
     canvas,
     alpha: true,
-    antialias: true,
+    antialias: sceneAntialias(initialDpr),
     powerPreference: "high-performance",
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(initialDpr);
   renderer.setClearAlpha(0);
+
+  /**
+   * 上下文丢失兜底：三块 canvas 任何一块丢上下文，都整页退回 SVG。
+   * 为什么必须处理：丢失后 renderer 仍会按 rAF 提交 draw call，控制台刷
+   * INVALID_OPERATION；而 CSS 里 `[data-render="webgl"]` 已经把山体等 SVG 层
+   * display:none，页面会只剩一层失效的透明 canvas —— 夜间反白文字落在白底上，
+   * 看起来就是标题/品牌名“重影”、特性卡片浮成深色块。
+   * 不调 preventDefault：我们不做上下文恢复，直接交给 SVG 分支，避免反复重试。
+   */
+  const contextCanvases = [canvas, options.craneCanvas, options.branchCanvas].filter(
+    (item): item is HTMLCanvasElement => Boolean(item),
+  );
+  /**
+   * 只认「这块 canvas 当前上下文确实丢失」的事件。
+   * React StrictMode 在开发环境会 mount → dispose → mount：上一轮 dispose 里的
+   * `forceContextLoss()` 事件可能晚于本轮挂载才派发，此时新上下文是好的；
+   * 若不加判断，一条旧事件就会把整页误打回 SVG（反过来又触发一次丢失告警）。
+   */
+  const lostNow = (target: EventTarget | null): boolean => {
+    const element = target as HTMLCanvasElement | null;
+    if (!element || typeof element.getContext !== "function") return false;
+    const context = element.getContext("webgl2") ?? element.getContext("webgl");
+    return Boolean(context?.isContextLost());
+  };
+  const onContextLost = (event: Event) => {
+    if (!lostNow(event.target)) return;
+    renderer.setAnimationLoop(null);
+    options.onContextLost?.();
+  };
+  for (const element of contextCanvases) {
+    element.addEventListener("webglcontextlost", onContextLost);
+  }
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(40, 16 / 9, 20, 4000);
@@ -161,7 +206,7 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
     if (width <= 0 || height <= 0) return;
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(scenePixelRatio(width, height, window.devicePixelRatio || 1));
     renderer.setSize(width, height, false);
     layoutCamera(camera, width, height);
     // 鹤 canvas 与主 canvas 同框同尺寸：尺寸/DPR 一起更新，落点用同一份舞台换算
@@ -176,6 +221,8 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
   let firstFrame = false;
 
   const tick = () => {
+    // 丢失事件是异步派发的：这一帧可能已经排到队列里，先判一次，别对着失效上下文画画
+    if (renderer.getContext().isContextLost()) return;
     const delta = Math.min(clock.getDelta(), 0.05);
     const time = clock.elapsedTime;
 
@@ -252,6 +299,10 @@ export function mountScene(canvas: HTMLCanvasElement, options: MountOptions): Sc
     },
     dispose() {
       renderer.setAnimationLoop(null);
+      // 先摘监听：下面 forceContextLoss() 会再派发一次 webglcontextlost
+      for (const element of contextCanvases) {
+        element.removeEventListener("webglcontextlost", onContextLost);
+      }
       observer.disconnect();
       window.removeEventListener("pointermove", onPointerMove);
       document.removeEventListener("mouseleave", onPointerReset);
