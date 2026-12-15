@@ -1,7 +1,7 @@
 import { Api, registerGuest, registerUser } from "../lib/api.mjs";
 import { assert, eq, finish, test } from "../lib/harness.mjs";
 import { launchBrowser, newPage } from "../lib/browser.mjs";
-import { closePool, disableUser, insertExpiredShare, userIdByEmail } from "../lib/db.mjs";
+import { closePool, insertExpiredShare } from "../lib/db.mjs";
 import { PASSWORD, WEB } from "../lib/config.mjs";
 
 const spec = "permissions";
@@ -126,17 +126,20 @@ async function main() {
     eq(expired.status, 404, "过期后应 404");
   });
 
-  await test("软删用户后会话与登录都失效", async () => {
+  // 账号状态只走接口改：`DELETE /api/auth/me` 会置 status=disabled 并让 authEpoch +1，
+  // 旧会话立刻作废。直改库不递增 epoch，会落在 authStatus 的 60s 缓存窗口里（见运维约定）。
+  await test("注销账号后会话与登录都失效", async () => {
     const { api, email } = await registerUser("disabled");
-    eq((await api.get("/api/auth/me")).status, 200, "软删前 me");
-    await disableUser(await userIdByEmail(email));
-    eq((await api.get("/api/auth/me")).status, 401, "软删后 me 应 401");
+    eq((await api.get("/api/auth/me")).status, 200, "注销前 me");
+    const removed = await api.delete("/api/auth/me", { currentPassword: "Xk7#mQ2vLp9wZ" });
+    eq(removed.status, 200, `注销应成功：${removed.status}`);
+    eq((await api.get("/api/auth/me")).status, 401, "注销后 me 应 401");
     const fresh = new Api("disabled-login");
     const login = await fresh.post("/api/auth/login", {
       email,
       password: "Xk7#mQ2vLp9wZ",
     });
-    assert([401, 403].includes(login.status), `软删用户登录应被拒：${login.status}`);
+    assert([401, 403].includes(login.status), `注销用户登录应被拒：${login.status}`);
   });
 
   await closePool();
